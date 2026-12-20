@@ -9,6 +9,7 @@
 - Full licence texts in `THIRD_PARTY_NOTICES.txt`, shipped in the AAR and the test app.
 - Unusable input (no images, unreadable priors file) returns `SFM_ERR_INPUT`, as `sfm_api.h`
   says. It returned `SFM_ERR_ARGS`.
+- Licensed under the Apache License 2.0.
 - The version comes from one place, the `VERSION` file.
 - Tests: the tools and packaging on the computer, and the library on a phone.
 - New layout: `android/` (was `app-test/`), `experiments/gpu-benchmark/` (was `gpu/`) and

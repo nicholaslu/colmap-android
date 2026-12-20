@@ -89,5 +89,8 @@ anything; give it a dataset folder to test a full reconstruction too.
 
 ## Licences
 
+This project is licensed under the [Apache License 2.0](LICENSE). The COLMAP patch and the GPU
+shaders are derived from COLMAP and VLFeat and keep their BSD licences; see [NOTICE](NOTICE).
+
 [LICENSES.md](LICENSES.md) lists everything that is linked in: all permissive, no GPL or LGPL code.
 `THIRD_PARTY_NOTICES.txt` has the full texts, which must ship with any app that uses the library.

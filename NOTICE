@@ -1,0 +1,14 @@
+colmap-android
+Copyright 2026 nicholaslu
+
+Licensed under the Apache License, Version 2.0 (see LICENSE), except for these parts, which are
+derived from other projects and keep their licences:
+
+- patches/colmap-4.2.1-android.patch changes COLMAP: BSD-3-Clause,
+  Copyright (c) ETH Zurich and UNC Chapel Hill.
+- native/shaders/ port the SIFT scale space of VLFeat: BSD-2-Clause,
+  Copyright (C) 2007-11, Andrea Vedaldi and Brian Fulkerson, and
+  Copyright (C) 2012-13, The VLFeat Team.
+
+Their licence texts, and those of everything linked into the library, are in
+THIRD_PARTY_NOTICES.txt.
