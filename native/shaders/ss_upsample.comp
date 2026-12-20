@@ -1,0 +1,18 @@
+#version 450
+// copy_and_upsample_rows twice: image (w x h) -> oct[dst] (2w x 2h), linear interpolation.
+#include "common.glsl"
+float row(uint y, uint X) {  // first pass along x on source row y
+  const uint x = X >> 1;
+  if ((X & 1u) == 0u || x + 1u >= pc.w) return img[y * pc.w + min(x, pc.w - 1u)];
+  precise float s = img[y * pc.w + x] + img[y * pc.w + x + 1u];
+  return 0.5 * s;
+}
+void main() {
+  const uint X = gl_GlobalInvocationID.x, Y = gl_GlobalInvocationID.y;
+  if (X >= 2u * pc.w || Y >= 2u * pc.h) return;
+  const uint y = Y >> 1;
+  float v;
+  if ((Y & 1u) == 0u || y + 1u >= pc.h) v = row(min(y, pc.h - 1u), X);
+  else { precise float s = row(y, X) + row(y + 1u, X); v = 0.5 * s; }
+  oct[pc.dst + Y * 2u * pc.w + X] = v;
+}

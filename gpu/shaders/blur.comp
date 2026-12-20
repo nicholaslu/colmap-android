@@ -1,0 +1,24 @@
+#version 450
+// One pass of a separable Gaussian (dir 0 = horizontal, 1 = vertical), clamp-to-edge.
+layout(local_size_x = 64, local_size_y = 4) in;
+layout(std430, binding = 0) readonly buffer I { float src[]; };
+layout(std430, binding = 1) writeonly buffer O { float dst[]; };
+layout(std430, binding = 2) readonly buffer W { float wts[]; };
+layout(push_constant) uniform P { uint w; uint h; uint dir; int radius; uint woff; } pc;
+void main() {
+  const uint x = gl_GlobalInvocationID.x, y = gl_GlobalInvocationID.y;
+  if (x >= pc.w || y >= pc.h) return;
+  float s = 0.0;
+  if (pc.dir == 0u) {
+    for (int k = -pc.radius; k <= pc.radius; ++k) {
+      const int xx = clamp(int(x) + k, 0, int(pc.w) - 1);
+      s += wts[pc.woff + uint(k + pc.radius)] * src[y * pc.w + uint(xx)];
+    }
+  } else {
+    for (int k = -pc.radius; k <= pc.radius; ++k) {
+      const int yy = clamp(int(y) + k, 0, int(pc.h) - 1);
+      s += wts[pc.woff + uint(k + pc.radius)] * src[uint(yy) * pc.w + x];
+    }
+  }
+  dst[y * pc.w + x] = s;
+}

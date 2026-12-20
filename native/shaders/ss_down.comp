@@ -1,0 +1,8 @@
+#version 450
+// copy_and_downsample by 2: oct[src] (stride w2) -> oct[dst] (w x h).
+#include "common.glsl"
+void main() {
+  const uint x = gl_GlobalInvocationID.x, y = gl_GlobalInvocationID.y;
+  if (x >= pc.w || y >= pc.h) return;
+  oct[pc.dst + y * pc.w + x] = oct[pc.src + 2u * y * pc.w2 + 2u * x];
+}

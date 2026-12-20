@@ -1,0 +1,12 @@
+# name | version | url | sha256 | licence
+colmap|4.2.1 (git bd1fcf654d2dd8fefa1466999c190a246f83f4b9)|https://github.com/colmap/colmap.git|git-commit|BSD-3-Clause
+eigen|3.4.0|https://gitlab.com/libeigen/eigen/-/archive/3.4.0/eigen-3.4.0.tar.gz|8586084f71f9bde545ee7fa6d00288b264a2b7ac3607b974e54d13e7162c1c72|MPL-2.0 (built with EIGEN_MPL2_ONLY)
+ceres|2.2.0|http://ceres-solver.org/ceres-solver-2.2.0.tar.gz|48b2302a7986ece172898477c3bcd6deb8fb5cf19b3327bc49969aad4cede82d|BSD-3-Clause
+glog|0.7.1|https://github.com/google/glog/archive/refs/tags/v0.7.1.tar.gz|00e4a87e87b7e7612f519a41e491f16623b12423620006f59f5688bfd8d13b08|BSD-3-Clause
+boost|1.88.0|https://github.com/boostorg/boost/releases/download/boost-1.88.0/boost-1.88.0-cmake.tar.xz|f48b48390380cfb94a629872346e3a81370dc498896f16019ade727ab72eb1ec|BSL-1.0
+sqlite|3.47.2|https://www.sqlite.org/2024/sqlite-amalgamation-3470200.zip|aa73d8748095808471deaa8e6f34aa700e37f2f787f4425744f53fdd15a89c40|Public domain
+libjpeg-turbo|3.1.0|https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.1.0/libjpeg-turbo-3.1.0.tar.gz|9564c72b1dfd1d6fe6274c5f95a8d989b59854575d4bbee44ade7bc17aa9bc93|IJG + BSD-3-Clause + Zlib
+openblas|0.3.29|https://github.com/OpenMathLib/OpenBLAS/releases/download/v0.3.29/OpenBLAS-0.3.29.tar.gz|38240eee1b29e2bde47ebb5d61160207dc68668a54cac62c076bb5032013b1eb|BSD-3-Clause
+faiss|1.14.1|https://github.com/facebookresearch/faiss/archive/refs/tags/v1.14.1.zip|4b1ae7e7a0a46385b4084f0e3945623a15fcf99d793bf44d82aae8e24f11e5f5|MIT
+poselib|fa7280fee27f97aff31ae7f98bab7f583fac7d08|https://github.com/PoseLib/PoseLib/archive/fa7280fee27f97aff31ae7f98bab7f583fac7d08.zip|5408d4ae8ce367cb2f076bc6c5f0f6f78abd3573d2c015304b04e46f23455f5b|BSD-3-Clause
+gradle|8.9|https://services.gradle.org/distributions/gradle-8.9-bin.zip|d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab|Apache-2.0 (build tool for the test app, not linked)

@@ -1,0 +1,1366 @@
+diff --git a/.sfm_patch_sha256 b/.sfm_patch_sha256
+new file mode 100644
+index 0000000..9dcad7e
+--- /dev/null
++++ b/.sfm_patch_sha256
+@@ -0,0 +1 @@
++b602dd3f457c2bfdac040c02d68b741a119cbe71ed169ca1d8808708d25b19a5
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index e424f37..c277e6d 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -74,6 +74,7 @@ option(BUILD_SHARED_LIBS "Whether to build shared libraries (faster linktime, sl
+ option(ALL_SOURCE_TARGET "Whether to create a target for all source files (for Visual Studio / XCode development)" OFF)
+ 
+ # Experimental
++option(COLMAP_ANDROID_MINIMAL "Android build: no OpenImageIO/METIS/CHOLMOD/OpenGL, no executables" OFF)
+ option(CASPAR_ENABLED "Whether to enable CASPAR-accelerated bundle adjustment" OFF)
+ option(CASPAR_USE_DOUBLE "Use double precision in Caspar solver" OFF)
+ 
+@@ -451,6 +452,9 @@ set(COLMAP_EXPORT_LIBS
+     colmap_poisson_recon
+     colmap_vlfeat
+ )
++if(COLMAP_ANDROID_MINIMAL)
++    list(REMOVE_ITEM COLMAP_EXPORT_LIBS colmap_exe colmap_poisson_recon)
++endif()
+ if(MVS_ENABLED)
+     list(APPEND COLMAP_EXPORT_LIBS colmap_mvs)
+ endif()
+diff --git a/cmake/FindDependencies.cmake b/cmake/FindDependencies.cmake
+index e26d5e9..f209226 100644
+--- a/cmake/FindDependencies.cmake
++++ b/cmake/FindDependencies.cmake
+@@ -74,9 +74,20 @@ message(STATUS "Using ${COLMAP_HASH_MAP_BACKEND} hash map backend "
+ 
+ find_package(Eigen3 ${COLMAP_FIND_TYPE})
+ 
++if(COLMAP_ANDROID_MINIMAL)
++    # Android build: no OpenImageIO (JPEG via libjpeg-turbo, see
++    # sensor/bitmap_turbojpeg.cc) and no METIS (graph partitioning for the
++    # hierarchical mapper is stubbed out, see thirdparty/metis_stub).
++    find_package(libjpeg-turbo CONFIG REQUIRED)
++    add_library(OpenImageIO::OpenImageIO INTERFACE IMPORTED)
++    target_link_libraries(OpenImageIO::OpenImageIO INTERFACE libjpeg-turbo::turbojpeg-static)
++    list(APPEND COLMAP_COMPILE_DEFINITIONS COLMAP_NO_OIIO COLMAP_NO_CHOLMOD COLMAP_NO_METIS)
++    add_library(metis INTERFACE IMPORTED)
++else()
+ find_package(OpenImageIO ${COLMAP_FIND_TYPE})
+ 
+ find_package(Metis ${COLMAP_FIND_TYPE})
++endif()
+ 
+ find_package(SQLite3 ${COLMAP_FIND_TYPE})
+ # Older CMake versions define SQLite::SQLite3 instead of SQLite3::SQLite3.
+@@ -84,14 +95,21 @@ if(NOT TARGET SQLite3::SQLite3 AND TARGET SQLite::SQLite3)
+     add_library(SQLite3::SQLite3 ALIAS SQLite::SQLite3)
+ endif()
+ 
++if(NOT COLMAP_ANDROID_MINIMAL)
+ set(OpenGL_GL_PREFERENCE GLVND)
+ find_package(OpenGL ${COLMAP_FIND_TYPE})
+ 
+ find_package(Glew ${COLMAP_FIND_TYPE})
++endif()
+ 
+ find_package(Git)
+ 
++if(COLMAP_ANDROID_MINIMAL)
++    # CHOLMOD's supernodal module is GPL: replaced by Eigen SimplicialLLT.
++    add_library(CHOLMOD::CHOLMOD INTERFACE IMPORTED)
++else()
+ find_package(CHOLMOD REQUIRED)
++endif()
+ 
+ # Ceres and glog expose gflags::gflags in their interface dependencies, but gflags
+ # only defines the namespaced target when GFLAGS_USE_TARGET_NAMESPACE is ON. Bridge
+diff --git a/src/colmap/CMakeLists.txt b/src/colmap/CMakeLists.txt
+index b675a5c..1627208 100644
+--- a/src/colmap/CMakeLists.txt
++++ b/src/colmap/CMakeLists.txt
+@@ -69,7 +69,9 @@ endif()
+ 
+ add_subdirectory(controllers)
+ add_subdirectory(estimators)
+-add_subdirectory(exe)
++if(NOT COLMAP_ANDROID_MINIMAL)
++    add_subdirectory(exe)
++endif()
+ add_subdirectory(feature)
+ add_subdirectory(geometry)
+ add_subdirectory(image)
+@@ -82,7 +84,9 @@ add_subdirectory(retrieval)
+ add_subdirectory(scene)
+ add_subdirectory(sensor)
+ add_subdirectory(sfm)
+-add_subdirectory(tools)
++if(NOT COLMAP_ANDROID_MINIMAL)
++    add_subdirectory(tools)
++endif()
+ add_subdirectory(util)
+ if (GUI_ENABLED)
+     add_subdirectory(ui)
+diff --git a/src/colmap/estimators/bundle_adjustment_ceres.cc b/src/colmap/estimators/bundle_adjustment_ceres.cc
+index df15b17..d48bcb2 100644
+--- a/src/colmap/estimators/bundle_adjustment_ceres.cc
++++ b/src/colmap/estimators/bundle_adjustment_ceres.cc
+@@ -40,6 +40,7 @@
+ #include "colmap/util/threading.h"
+ 
+ #include <iomanip>
++#include <mutex>
+ 
+ namespace colmap {
+ 
+@@ -119,9 +120,63 @@ CeresBundleAdjustmentOptions::CreateLossFunction() const {
+   return colmap::CreateLossFunction(loss_function_type, loss_function_scale);
+ }
+ 
++namespace {
++std::mutex& CeresSolverTuningMutex() {
++  static std::mutex mutex;
++  return mutex;
++}
++CeresSolverTuning& CeresSolverTuningValue() {
++  static CeresSolverTuning tuning;
++  return tuning;
++}
++
++// Points (3-parameter blocks) in group 0, everything else in group 1, if the
++// points form an independent set (no residual touches two of them).
++std::shared_ptr<ceres::ParameterBlockOrdering> PointsFirstOrdering(
++    const ceres::Problem& problem) {
++  std::vector<double*> blocks;
++  problem.GetParameterBlocks(&blocks);
++  auto ordering = std::make_shared<ceres::ParameterBlockOrdering>();
++  size_t num_points = 0;
++  for (double* block : blocks) {
++    const bool point = problem.ParameterBlockSize(block) == 3;
++    ordering->AddElementToGroup(block, point ? 0 : 1);
++    num_points += point;
++  }
++  if (num_points == 0 || num_points == blocks.size()) {
++    return nullptr;
++  }
++  std::vector<ceres::ResidualBlockId> residuals;
++  problem.GetResidualBlocks(&residuals);
++  for (const ceres::ResidualBlockId id : residuals) {
++    // Block sizes from the cost function: no parameter map lookups.
++    int n = 0;
++    for (const int32_t size :
++         problem.GetCostFunctionForResidualBlock(id)->parameter_block_sizes()) {
++      n += size == 3;
++    }
++    if (n > 1) {
++      return nullptr;
++    }
++  }
++  return ordering;
++}
++}  // namespace
++
++void SetCeresSolverTuning(const CeresSolverTuning& tuning) {
++  std::lock_guard<std::mutex> lock(CeresSolverTuningMutex());
++  CeresSolverTuningValue() = tuning;
++}
++
++CeresSolverTuning GetCeresSolverTuning() {
++  std::lock_guard<std::mutex> lock(CeresSolverTuningMutex());
++  return CeresSolverTuningValue();
++}
++
+ ceres::Solver::Options CeresBundleAdjustmentOptions::CreateSolverOptions(
+     const BundleAdjustmentConfig& config, const ceres::Problem& problem) const {
+   ceres::Solver::Options custom_solver_options = solver_options;
++  const CeresSolverTuning tuning = GetCeresSolverTuning();
+   if (VLOG_IS_ON(2)) {
+     custom_solver_options.minimizer_progress_to_stdout = true;
+     custom_solver_options.logging_type =
+@@ -134,7 +189,9 @@ ceres::Solver::Options CeresBundleAdjustmentOptions::CreateSolverOptions(
+       ceres::NO_SPARSE;
+ 
+   int max_num_images_direct_dense_solver =
+-      max_num_images_direct_dense_cpu_solver;
++      tuning.max_num_images_direct_dense_cpu_solver >= 0
++          ? tuning.max_num_images_direct_dense_cpu_solver
++          : max_num_images_direct_dense_cpu_solver;
+   int max_num_images_direct_sparse_solver =
+       max_num_images_direct_sparse_cpu_solver;
+ 
+@@ -204,7 +261,9 @@ ceres::Solver::Options CeresBundleAdjustmentOptions::CreateSolverOptions(
+     if (num_images <= max_num_images_direct_dense_solver) {
+       custom_solver_options.linear_solver_type = ceres::DENSE_SCHUR;
+     } else if (has_sparse &&
+-               num_images <= max_num_images_direct_sparse_solver) {
++               num_images <= max_num_images_direct_sparse_solver &&
++               (tuning.min_num_images_iterative_solver < 0 ||
++                num_images < tuning.min_num_images_iterative_solver)) {
+       custom_solver_options.linear_solver_type = ceres::SPARSE_SCHUR;
+     } else {  // Indirect sparse (preconditioned CG) solver.
+       custom_solver_options.linear_solver_type = ceres::ITERATIVE_SCHUR;
+@@ -212,7 +271,10 @@ ceres::Solver::Options CeresBundleAdjustmentOptions::CreateSolverOptions(
+     }
+   }
+ 
+-  if (problem.NumResiduals() < min_num_residuals_for_cpu_multi_threading) {
++  if (problem.NumResiduals() <
++      (tuning.min_num_residuals_for_cpu_multi_threading >= 0
++           ? tuning.min_num_residuals_for_cpu_multi_threading
++           : min_num_residuals_for_cpu_multi_threading)) {
+     custom_solver_options.num_threads = 1;
+ #if CERES_VERSION_MAJOR < 2
+     custom_solver_options.num_linear_solver_threads = 1;
+@@ -226,6 +288,14 @@ ceres::Solver::Options CeresBundleAdjustmentOptions::CreateSolverOptions(
+ #endif  // CERES_VERSION_MAJOR
+   }
+ 
++  if (tuning.points_first_ordering &&
++      custom_solver_options.linear_solver_ordering == nullptr &&
++      (custom_solver_options.linear_solver_type == ceres::DENSE_SCHUR ||
++       custom_solver_options.linear_solver_type == ceres::SPARSE_SCHUR ||
++       custom_solver_options.linear_solver_type == ceres::ITERATIVE_SCHUR)) {
++    custom_solver_options.linear_solver_ordering = PointsFirstOrdering(problem);
++  }
++
+   std::string solver_error;
+   THROW_CHECK(custom_solver_options.IsValid(&solver_error)) << solver_error;
+   return custom_solver_options;
+@@ -635,7 +705,22 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
+ 
+     ceres::Problem::Options problem_options;
+     problem_options.loss_function_ownership = ceres::DO_NOT_TAKE_OWNERSHIP;
+-    problem_ = std::make_shared<ceres::Problem>(problem_options);
++    if (GetCeresSolverTuning().fast_problem_build) {
++      // The cost functions live as long as the problem: the deleter owns them.
++      auto owned =
++          std::make_shared<std::vector<std::unique_ptr<ceres::CostFunction>>>();
++      owned_cost_functions_ = owned.get();
++      problem_options.cost_function_ownership = ceres::DO_NOT_TAKE_OWNERSHIP;
++      problem_options.disable_all_safety_checks = true;
++      problem_ = std::shared_ptr<ceres::Problem>(
++          new ceres::Problem(problem_options),
++          [owned](ceres::Problem* problem) {
++            delete problem;
++            owned->clear();
++          });
++    } else {
++      problem_ = std::make_shared<ceres::Problem>(problem_options);
++    }
+ 
+     // Verify that reconstruction is internally consistent.
+     THROW_CHECK(reconstruction.IsValid());
+@@ -704,6 +789,15 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
+ 
+   std::shared_ptr<ceres::Problem>& Problem() override { return problem_; }
+ 
++  // Cost function for problem_: kept alive with the problem when
++  // fast_problem_build is set, otherwise owned by Ceres.
++  ceres::CostFunction* Own(ceres::CostFunction* cost_function) {
++    if (owned_cost_functions_ != nullptr) {
++      owned_cost_functions_->emplace_back(cost_function);
++    }
++    return cost_function;
++  }
++
+   const std::set<image_t>& ParameterizedImageIds() const {
+     return parameterized_image_ids_;
+   }
+@@ -751,15 +845,15 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
+ 
+       if (constant_cam_from_world) {
+         problem_->AddResidualBlock(
+-            CreateCameraCostFunction<ReprojErrorConstantPoseCostFunctor>(
+-                camera.model_id, point2D.xy, rig_from_world),
++            Own(CreateCameraCostFunction<ReprojErrorConstantPoseCostFunctor>(
++                camera.model_id, point2D.xy, rig_from_world)),
+             loss_function_.get(),
+             point3D.xyz.data(),
+             camera.params.data());
+       } else {
+         problem_->AddResidualBlock(
+-            CreateCameraCostFunction<ReprojErrorCostFunctor>(camera.model_id,
+-                                                             point2D.xy),
++            Own(CreateCameraCostFunction<ReprojErrorCostFunctor>(camera.model_id,
++                                                             point2D.xy)),
+             loss_function_.get(),
+             point3D.xyz.data(),
+             rig_from_world.params.data(),
+@@ -818,23 +912,23 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
+       // rare enough that we do not have a specialized cost function for it.
+       if (constant_sensor_from_rig && constant_rig_from_world) {
+         problem_->AddResidualBlock(
+-            CreateCameraCostFunction<ReprojErrorConstantPoseCostFunctor>(
+-                camera.model_id, point2D.xy, cam_from_world.value()),
++            Own(CreateCameraCostFunction<ReprojErrorConstantPoseCostFunctor>(
++                camera.model_id, point2D.xy, cam_from_world.value())),
+             loss_function_.get(),
+             point3D.xyz.data(),
+             camera.params.data());
+       } else if (!constant_rig_from_world && constant_sensor_from_rig) {
+         problem_->AddResidualBlock(
+-            CreateCameraCostFunction<RigReprojErrorConstantRigCostFunctor>(
+-                camera.model_id, point2D.xy, sensor_from_rig),
++            Own(CreateCameraCostFunction<RigReprojErrorConstantRigCostFunctor>(
++                camera.model_id, point2D.xy, sensor_from_rig)),
+             loss_function_.get(),
+             point3D.xyz.data(),
+             rig_from_world.params.data(),
+             camera.params.data());
+       } else {
+         problem_->AddResidualBlock(
+-            CreateCameraCostFunction<RigReprojErrorCostFunctor>(camera.model_id,
+-                                                                point2D.xy),
++            Own(CreateCameraCostFunction<RigReprojErrorCostFunctor>(camera.model_id,
++                                                                point2D.xy)),
+             loss_function_.get(),
+             point3D.xyz.data(),
+             sensor_from_rig.params.data(),
+@@ -885,8 +979,8 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
+         Rigid3d& cam_from_world = image.FramePtr()->RigFromWorld();
+ 
+         problem_->AddResidualBlock(
+-            CreateCameraCostFunction<ReprojErrorConstantPoseCostFunctor>(
+-                camera.model_id, point2D.xy, cam_from_world),
++            Own(CreateCameraCostFunction<ReprojErrorConstantPoseCostFunctor>(
++                camera.model_id, point2D.xy, cam_from_world)),
+             loss_function_.get(),
+             point3D.xyz.data(),
+             camera.params.data());
+@@ -896,8 +990,8 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
+         Rigid3d& rig_from_world = image.FramePtr()->RigFromWorld();
+ 
+         problem_->AddResidualBlock(
+-            CreateCameraCostFunction<ReprojErrorConstantPoseCostFunctor>(
+-                camera.model_id, point2D.xy, cam_from_rig * rig_from_world),
++            Own(CreateCameraCostFunction<ReprojErrorConstantPoseCostFunctor>(
++                camera.model_id, point2D.xy, cam_from_rig * rig_from_world)),
+             loss_function_.get(),
+             point3D.xyz.data(),
+             camera.params.data());
+@@ -913,6 +1007,8 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
+ 
+  private:
+   std::shared_ptr<ceres::Problem> problem_;
++  std::vector<std::unique_ptr<ceres::CostFunction>>* owned_cost_functions_ =
++      nullptr;
+   std::unique_ptr<ceres::LossFunction> loss_function_;
+ 
+   std::set<camera_t> parameterized_camera_ids_;
+@@ -1044,17 +1140,20 @@ class PosePriorBundleAdjuster : public CeresBundleAdjuster {
+ 
+     if (image.IsRefInFrame()) {
+       problem.AddResidualBlock(
+-          CovarianceWeightedCostFunctor<AbsolutePosePositionPriorCostFunctor>::
+-              Create(normalized_position_cov, normalized_position),
++          default_bundle_adjuster_->Own(
++              CovarianceWeightedCostFunctor<
++                  AbsolutePosePositionPriorCostFunctor>::
++                  Create(normalized_position_cov, normalized_position)),
+           prior_loss_function_.get(),
+           rig_from_world.params.data());
+     } else {
+       Rigid3d& cam_from_rig =
+           frame.RigPtr()->SensorFromRig(image.CameraPtr()->SensorId());
+       problem.AddResidualBlock(
+-          CovarianceWeightedCostFunctor<
+-              AbsoluteRigPosePositionPriorCostFunctor>::
+-              Create(normalized_position_cov, normalized_position),
++          default_bundle_adjuster_->Own(
++              CovarianceWeightedCostFunctor<
++                  AbsoluteRigPosePositionPriorCostFunctor>::
++                  Create(normalized_position_cov, normalized_position)),
+           prior_loss_function_.get(),
+           cam_from_rig.params.data(),
+           rig_from_world.params.data());
+diff --git a/src/colmap/estimators/bundle_adjustment_ceres.h b/src/colmap/estimators/bundle_adjustment_ceres.h
+index a51f4bb..1e4e1a3 100644
+--- a/src/colmap/estimators/bundle_adjustment_ceres.h
++++ b/src/colmap/estimators/bundle_adjustment_ceres.h
+@@ -88,6 +88,28 @@ struct CeresBundleAdjustmentOptions {
+   bool Check() const;
+ };
+ 
++// sfm-android: process-wide adjustments applied by
++// CeresBundleAdjustmentOptions::CreateSolverOptions (set by the host app).
++// Defaults change nothing.
++struct CeresSolverTuning {
++  // For Schur solvers: eliminate all 3-parameter blocks (3D points) first and
++  // give Ceres this ordering instead of letting it search for an independent
++  // set on every solve. Falls back to Ceres' search if that is not valid.
++  bool points_first_ordering = false;
++  // Overrides of the CeresBundleAdjustmentOptions heuristics (-1: keep).
++  int min_num_residuals_for_cpu_multi_threading = -1;
++  int max_num_images_direct_dense_cpu_solver = -1;
++  // Use ITERATIVE_SCHUR + SCHUR_JACOBI from this many images on (-1: keep).
++  int min_num_images_iterative_solver = -1;
++  // Default adjuster: keep the cost functions in a vector owned together with
++  // the ceres::Problem (instead of Ceres' per-residual std::map reference
++  // count) and skip Ceres' per-residual safety checks.
++  bool fast_problem_build = false;
++};
++void SetCeresSolverTuning(const CeresSolverTuning& tuning);
++CeresSolverTuning GetCeresSolverTuning();
++
++
+ // Ceres-specific bundle adjustment summary with access to full solver details.
+ struct CeresBundleAdjustmentSummary : public BundleAdjustmentSummary {
+   ceres::Solver::Summary ceres_summary;
+diff --git a/src/colmap/feature/loma.cc b/src/colmap/feature/loma.cc
+index cde400a..87facb4 100644
+--- a/src/colmap/feature/loma.cc
++++ b/src/colmap/feature/loma.cc
+@@ -36,8 +36,10 @@
+ #include <cstring>
+ #include <memory>
+ 
++#ifdef COLMAP_ONNX_ENABLED
+ #include <OpenImageIO/imagebuf.h>
+ #include <OpenImageIO/imagebufalgo.h>
++#endif
+ 
+ namespace colmap {
+ namespace {
+diff --git a/src/colmap/feature/sift.cc b/src/colmap/feature/sift.cc
+index fc983e7..1fbca60 100644
+--- a/src/colmap/feature/sift.cc
++++ b/src/colmap/feature/sift.cc
+@@ -134,6 +134,15 @@ FeatureDescriptorsData TransformVLFeatToUBCFeatureDescriptors(
+   return ubc_descriptors;
+ }
+ 
++std::mutex& ScaleSpaceHookMutex() {
++  static std::mutex mutex;
++  return mutex;
++}
++std::function<std::unique_ptr<SiftScaleSpaceHook>()>& ScaleSpaceHookFactory() {
++  static std::function<std::unique_ptr<SiftScaleSpaceHook>()> factory;
++  return factory;
++}
++
+ class SiftCPUFeatureExtractor : public FeatureExtractor {
+  public:
+   using VlSiftType = std::unique_ptr<VlSiftFilt, void (*)(VlSiftFilt*)>;
+@@ -147,6 +156,20 @@ class SiftCPUFeatureExtractor : public FeatureExtractor {
+     if (options_.sift->darkness_adaptivity) {
+       WarnDarknessAdaptivityNotAvailable();
+     }
++    std::function<std::unique_ptr<SiftScaleSpaceHook>()> factory;
++    {
++      std::lock_guard<std::mutex> lock(ScaleSpaceHookMutex());
++      factory = ScaleSpaceHookFactory();
++    }
++    if (factory) {
++      hook_ = factory();
++    }
++  }
++
++  ~SiftCPUFeatureExtractor() override {
++    if (hook_ && sift_) {
++      hook_->Detach(sift_.get());
++    }
+   }
+ 
+   static std::unique_ptr<FeatureExtractor> Create(
+@@ -162,6 +185,9 @@ class SiftCPUFeatureExtractor : public FeatureExtractor {
+ 
+     if (sift_ == nullptr || sift_->width != bitmap.Width() ||
+         sift_->height != bitmap.Height()) {
++      if (hook_ && sift_) {
++        hook_->Detach(sift_.get());
++      }
+       sift_ = VlSiftType(vl_sift_new(bitmap.Width(),
+                                      bitmap.Height(),
+                                      options_.sift->num_octaves,
+@@ -188,12 +214,15 @@ class SiftCPUFeatureExtractor : public FeatureExtractor {
+         for (size_t i = 0; i < data_uint8.size(); ++i) {
+           data_float[i] = static_cast<float>(data_uint8[i]) / 255.0f;
+         }
+-        if (vl_sift_process_first_octave(sift_.get(), data_float.data())) {
++        if (hook_ ? hook_->ProcessFirstOctave(sift_.get(), data_float.data())
++                  : vl_sift_process_first_octave(sift_.get(),
++                                                 data_float.data())) {
+           break;
+         }
+         first_octave = false;
+       } else {
+-        if (vl_sift_process_next_octave(sift_.get())) {
++        if (hook_ ? hook_->ProcessNextOctave(sift_.get())
++                  : vl_sift_process_next_octave(sift_.get())) {
+           break;
+         }
+       }
+@@ -336,6 +365,7 @@ class SiftCPUFeatureExtractor : public FeatureExtractor {
+ 
+  private:
+   const FeatureExtractionOptions options_;
++  std::unique_ptr<SiftScaleSpaceHook> hook_;
+   VlSiftType sift_;
+ };
+ 
+@@ -746,6 +776,12 @@ class SiftGPUFeatureExtractor : public FeatureExtractor {
+ 
+ }  // namespace
+ 
++void SetSiftScaleSpaceHookFactory(
++    std::function<std::unique_ptr<SiftScaleSpaceHook>()> factory) {
++  std::lock_guard<std::mutex> lock(ScaleSpaceHookMutex());
++  ScaleSpaceHookFactory() = std::move(factory);
++}
++
+ std::unique_ptr<FeatureExtractor> CreateSiftFeatureExtractor(
+     const FeatureExtractionOptions& options) {
+   if (options.sift->estimate_affine_shape ||
+diff --git a/src/colmap/feature/sift.h b/src/colmap/feature/sift.h
+index c39d5c5..9db54ff 100644
+--- a/src/colmap/feature/sift.h
++++ b/src/colmap/feature/sift.h
+@@ -29,6 +29,9 @@
+ 
+ #pragma once
+ 
++#include <functional>
++#include <memory>
++
+ #include "colmap/feature/extractor.h"
+ #include "colmap/feature/index.h"
+ #include "colmap/feature/matcher.h"
+@@ -36,6 +39,8 @@
+ #include "colmap/feature/resources.h"
+ #include "colmap/util/cache.h"
+ 
++struct _VlSiftFilt;  // VLFeat SIFT filter (thirdparty/VLFeat/sift.h)
++
+ namespace colmap {
+ 
+ struct SiftExtractionOptions {
+@@ -109,6 +114,23 @@ struct SiftExtractionOptions {
+ std::unique_ptr<FeatureExtractor> CreateSiftFeatureExtractor(
+     const FeatureExtractionOptions& options);
+ 
++// sfm-android: optional replacement for VLFeat's Gaussian scale space in the
++// CPU SIFT extractor (e.g. a GPU implementation). The hook must follow the
++// contract of vl_sift_process_first_octave / vl_sift_process_next_octave and
++// leave the octave levels (and optionally the current gradient) in VLFeat's
++// layout. Detach is called before the filter is deleted or replaced.
++class SiftScaleSpaceHook {
++ public:
++  virtual ~SiftScaleSpaceHook() = default;
++  virtual int ProcessFirstOctave(::_VlSiftFilt* filt, const float* image) = 0;
++  virtual int ProcessNextOctave(::_VlSiftFilt* filt) = 0;
++  virtual void Detach(::_VlSiftFilt* filt) = 0;
++};
++// Called once per extractor (one per extraction thread); may return nullptr
++// to use VLFeat. An empty function restores the default.
++void SetSiftScaleSpaceHookFactory(
++    std::function<std::unique_ptr<SiftScaleSpaceHook>()> factory);
++
+ struct SiftMatchingOptions {
+   // Maximum distance ratio between first and second best match.
+   double max_ratio = 0.8;
+diff --git a/src/colmap/math/graph_cut.cc b/src/colmap/math/graph_cut.cc
+index 52be772..d8f5bbc 100644
+--- a/src/colmap/math/graph_cut.cc
++++ b/src/colmap/math/graph_cut.cc
+@@ -49,7 +49,12 @@
+ #pragma warning(disable : 4005)
+ #endif
+ extern "C" {
++#ifndef COLMAP_NO_METIS
+ #include <metis.h>
++#else
++#include <cstdint>
++using idx_t = int32_t;  // METIS disabled: type kept so MetisGraph compiles
++#endif
+ }
+ #ifdef _MSC_VER
+ #pragma warning(pop)
+@@ -193,6 +198,10 @@ NodeHashMap<int, int> ComputeNormalizedMinGraphCut(
+ 
+   MetisGraph graph(edges, weights);
+ 
++#ifdef COLMAP_NO_METIS
++  LOG(FATAL_THROW) << "Graph partitioning (METIS) is disabled in this build";
++  std::vector<int> cut_labels;
++#else
+   idx_t ncon = 1;
+   idx_t edgecut = -1;
+   idx_t nparts = num_parts;
+@@ -222,6 +231,7 @@ NodeHashMap<int, int> ComputeNormalizedMinGraphCut(
+   } else if (metisResult == METIS_ERROR) {
+     LOG(FATAL_THROW) << "INTERNAL: Metis 'some other type of error'";
+   }
++#endif
+ 
+   NodeHashMap<int, int> labels;
+   for (size_t idx = 0; idx < cut_labels.size(); ++idx) {
+diff --git a/src/colmap/optim/sparse_cholesky.h b/src/colmap/optim/sparse_cholesky.h
+index 6dab1a4..8e4a730 100644
+--- a/src/colmap/optim/sparse_cholesky.h
++++ b/src/colmap/optim/sparse_cholesky.h
+@@ -29,7 +29,9 @@
+ 
+ #pragma once
+ 
++#ifndef COLMAP_NO_CHOLMOD
+ #include <Eigen/CholmodSupport>
++#endif
+ #include <Eigen/SparseCholesky>
+ #include <Eigen/SparseCore>
+ 
+@@ -53,7 +55,12 @@ class SparseCholeskyWithFallbackSolver {
+   bool Solve(const Eigen::VectorXd& b, Eigen::VectorXd* x) const;
+ 
+  private:
++#ifdef COLMAP_NO_CHOLMOD
++  // CHOLMOD (GPL supernodal module) replaced by Eigen's MPL2 simplicial LLT.
++  Eigen::SimplicialLLT<Eigen::SparseMatrix<double>> supernodal_;
++#else
+   Eigen::CholmodSupernodalLLT<Eigen::SparseMatrix<double>> supernodal_;
++#endif
+   Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt_;
+   bool use_ldlt_ = false;
+ };
+diff --git a/src/colmap/sensor/CMakeLists.txt b/src/colmap/sensor/CMakeLists.txt
+index cc78d0b..060f16c 100644
+--- a/src/colmap/sensor/CMakeLists.txt
++++ b/src/colmap/sensor/CMakeLists.txt
+@@ -33,7 +33,8 @@ set(FOLDER_NAME "sensor")
+ COLMAP_ADD_LIBRARY(
+     NAME colmap_sensor
+     SRCS
+-        bitmap.h bitmap.cc
++        bitmap.h
++        $<IF:$<BOOL:${COLMAP_ANDROID_MINIMAL}>,bitmap_turbojpeg.cc,bitmap.cc>
+         database.h database.cc
+         models.h models.cc
+         models_jacobian.h
+diff --git a/src/colmap/sensor/bitmap_turbojpeg.cc b/src/colmap/sensor/bitmap_turbojpeg.cc
+new file mode 100644
+index 0000000..3bc0445
+--- /dev/null
++++ b/src/colmap/sensor/bitmap_turbojpeg.cc
+@@ -0,0 +1,684 @@
++// Copyright (c), ETH Zurich and UNC Chapel Hill.
++// All rights reserved.
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are met:
++//
++//     * Redistributions of source code must retain the above copyright
++//       notice, this list of conditions and the following disclaimer.
++//
++//     * Redistributions in binary form must reproduce the above copyright
++//       notice, this list of conditions and the following disclaimer in the
++//       documentation and/or other materials provided with the distribution.
++//
++//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
++//       its contributors may be used to endorse or promote products derived
++//       from this software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
++// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
++// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
++// POSSIBILITY OF SUCH DAMAGE.
++
++// Android / minimal build variant of bitmap.cc: identical class behaviour,
++// but image I/O uses libjpeg-turbo (JPEG only) instead of OpenImageIO.
++// Pixel data of decoded JPEGs matches OpenImageIO's libjpeg path (accurate
++// integer DCT, fancy upsampling); grey images use COLMAP's own RGB->grey
++// formula in CloneAsGrey(), as in bitmap.cc.
++
++#include "colmap/sensor/bitmap.h"
++
++#include "colmap/sensor/database.h"
++#include "colmap/util/file.h"
++#include "colmap/util/logging.h"
++
++#include <algorithm>
++#include <cmath>
++#include <cstring>
++#include <fstream>
++#include <map>
++
++#include <turbojpeg.h>
++
++namespace colmap {
++namespace {
++
++struct SimpleMetaData : public Bitmap::MetaData {
++  std::map<std::string, std::string> strings;
++  std::map<std::string, std::pair<std::string, std::vector<uint8_t>>> typed;
++
++  static SimpleMetaData* Upcast(Bitmap::MetaData* meta_data) {
++    return THROW_CHECK_NOTNULL(dynamic_cast<SimpleMetaData*>(meta_data));
++  }
++
++  static std::unique_ptr<Bitmap::MetaData> Clone(
++      const std::unique_ptr<Bitmap::MetaData>& meta_data) {
++    auto cloned = std::make_unique<SimpleMetaData>();
++    if (meta_data) {
++      *cloned = *Upcast(meta_data.get());
++    }
++    return cloned;
++  }
++};
++
++size_t TypeSize(const std::string_view& type) {
++  if (type == "float" || type == "int" || type == "uint") return 4;
++  if (type == "double" || type == "int64" || type == "uint64") return 8;
++  if (type == "uint8" || type == "int8") return 1;
++  if (type == "uint16" || type == "int16" || type == "half") return 2;
++  if (type == "rational" || type == "urational") return 8;
++  LOG(FATAL_THROW) << "Unsupported metadata type: " << type;
++  return 0;
++}
++
++float SrgbToLinear(float v) {
++  return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
++}
++
++float LinearToSrgb(float v) {
++  return v <= 0.0031308f ? v * 12.92f
++                         : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f;
++}
++
++void ConvertInPlace(std::vector<uint8_t>* data, bool to_linear) {
++  uint8_t lut[256];
++  for (int i = 0; i < 256; ++i) {
++    const float v = i / 255.0f;
++    const float o = to_linear ? SrgbToLinear(v) : LinearToSrgb(v);
++    lut[i] = static_cast<uint8_t>(
++        std::clamp(std::lround(o * 255.0f), 0L, 255L));
++  }
++  for (auto& v : *data) v = lut[v];
++}
++
++bool ReadFileBytes(const std::filesystem::path& path,
++                   std::vector<unsigned char>* bytes) {
++  std::ifstream file(path, std::ios::binary | std::ios::ate);
++  if (!file) return false;
++  const std::streamsize size = file.tellg();
++  if (size <= 0) return false;
++  bytes->resize(static_cast<size_t>(size));
++  file.seekg(0);
++  return static_cast<bool>(
++      file.read(reinterpret_cast<char*>(bytes->data()), size));
++}
++
++struct TjHandle {
++  explicit TjHandle(int init) : h(tj3Init(init)) {}
++  ~TjHandle() {
++    if (h) tj3Destroy(h);
++  }
++  tjhandle h;
++};
++
++}  // namespace
++
++Bitmap::Bitmap()
++    : width_(0), height_(0), channels_(0), linear_colorspace_(false) {}
++
++Bitmap::Bitmap(const int width,
++               const int height,
++               const bool as_rgb,
++               const bool linear_colorspace) {
++  width_ = width;
++  height_ = height;
++  channels_ = as_rgb ? 3 : 1;
++  linear_colorspace_ = linear_colorspace;
++  data_.resize(width_ * height_ * channels_);
++  meta_data_ = std::make_unique<SimpleMetaData>();
++}
++
++Bitmap::Bitmap(const Bitmap& other) {
++  width_ = other.width_;
++  height_ = other.height_;
++  channels_ = other.channels_;
++  linear_colorspace_ = other.linear_colorspace_;
++  data_ = other.data_;
++  if (!other.IsEmpty()) {
++    meta_data_ = SimpleMetaData::Clone(other.meta_data_);
++  }
++}
++
++Bitmap::Bitmap(Bitmap&& other) noexcept {
++  width_ = other.width_;
++  height_ = other.height_;
++  channels_ = other.channels_;
++  linear_colorspace_ = other.linear_colorspace_;
++  data_ = std::move(other.data_);
++  meta_data_ = std::move(other.meta_data_);
++  other.width_ = 0;
++  other.height_ = 0;
++  other.channels_ = 0;
++}
++
++Bitmap& Bitmap::operator=(const Bitmap& other) {
++  width_ = other.width_;
++  height_ = other.height_;
++  channels_ = other.channels_;
++  linear_colorspace_ = other.linear_colorspace_;
++  data_ = other.data_;
++  if (other.IsEmpty()) {
++    meta_data_ = nullptr;
++  } else {
++    meta_data_ = SimpleMetaData::Clone(other.meta_data_);
++  }
++  return *this;
++}
++
++Bitmap& Bitmap::operator=(Bitmap&& other) noexcept {
++  if (this != &other) {
++    width_ = other.width_;
++    height_ = other.height_;
++    channels_ = other.channels_;
++    linear_colorspace_ = other.linear_colorspace_;
++    data_ = std::move(other.data_);
++    meta_data_ = std::move(other.meta_data_);
++    other.width_ = 0;
++    other.height_ = 0;
++    other.channels_ = 0;
++  }
++  return *this;
++}
++
++void Bitmap::Fill(const BitmapColor<uint8_t>& color) {
++  if (IsGrey()) {
++    std::fill(data_.begin(), data_.end(), color.r);
++  } else {
++    THROW_CHECK_EQ(data_.size() % 3, 0);
++    size_t i = 0;
++    while (i < data_.size()) {
++      data_[i++] = color.r;
++      data_[i++] = color.g;
++      data_[i++] = color.b;
++    }
++  }
++}
++
++std::optional<int> Bitmap::ExifOrientation() const {
++  int orientation = 0;
++  if (GetMetaData("Orientation", "int", &orientation)) {
++    return orientation;
++  }
++  return std::nullopt;
++}
++
++std::optional<std::string> Bitmap::ExifCameraModel() const {
++  // Read camera make and model
++  const std::optional<std::string> make_str = GetMetaData("Make");
++  if (!make_str.has_value()) {
++    return std::nullopt;
++  }
++  const std::optional<std::string> model_str = GetMetaData("Model");
++  if (!model_str.has_value()) {
++    return std::nullopt;
++  }
++  float focal_length = 0;
++  if (!GetMetaData("Exif:FocalLengthIn35mmFilm", "float", &focal_length) &&
++      !GetMetaData("Exif:FocalLength", "float", &focal_length)) {
++    return std::nullopt;
++  }
++  std::string camera_model = StringPrintf("%s-%s-%.6f-%dx%d",
++                                          make_str->c_str(),
++                                          model_str->c_str(),
++                                          static_cast<double>(focal_length),
++                                          width_,
++                                          height_);
++  return camera_model;
++}
++
++std::optional<double> Bitmap::ExifFocalLength() const {
++  const double max_size = std::max(width_, height_);
++
++  float focal_length_35mm = 0;
++  if (GetMetaData("Exif:FocalLengthIn35mmFilm", "float", &focal_length_35mm)) {
++    if (focal_length_35mm > 0) {
++      // Based on https://en.wikipedia.org/wiki/35_mm_equivalent_focal_length
++      // According to CIPA guidelines, 35 mm equivalent focal length is to be
++      // calculated like this:
++      // "focal length in 35 mm camera" =
++      //   (Diagonal distance of image area in the 35 mm camera (43.27 mm) /
++      //    Diagonal distance of image area on the image sensor of the DSC)
++      //    * focal length of the lens of the DSC.
++      const double diagonal = std::sqrt(width_ * width_ + height_ * height_);
++      return focal_length_35mm / 43.27 * diagonal;
++    }
++  }
++
++  float focal_length_mm = 0.f;
++  if (GetMetaData("Exif:FocalLength", "float", &focal_length_mm)) {
++    float focal_x_res = 0.f;
++    int focal_x_res_unit = 0;
++    if (GetMetaData("Exif:FocalPlaneXResolution", "float", &focal_x_res) &&
++        GetMetaData(
++            "Exif:FocalPlaneResolutionUnit", "int", &focal_x_res_unit)) {
++      if (focal_length_mm > 0 && focal_x_res_unit > 1 &&
++          focal_x_res_unit <= 5) {
++        double pixels_per_mm = 0;
++        switch (focal_x_res_unit) {
++          case 2:  // inches
++            pixels_per_mm = focal_x_res / 25.4;
++            break;
++          case 3:  // cm
++            pixels_per_mm = focal_x_res / 10.0;
++            break;
++          case 4:  // mm
++            pixels_per_mm = focal_x_res * 1.0;
++            break;
++          case 5:  // um
++            pixels_per_mm = focal_x_res * 1000.0;
++            break;
++          default:
++            LOG(FATAL) << "Unexpected FocalPlaneXResolution value";
++        }
++        return focal_length_mm * pixels_per_mm;
++      }
++    }
++
++    // Lookup sensor width in database.
++    const std::optional<std::string> make_str = GetMetaData("Make");
++    const std::optional<std::string> model_str = GetMetaData("Model");
++    if (make_str.has_value() && model_str.has_value()) {
++      CameraDatabase database;
++      double sensor_width_mm;
++      if (database.QuerySensorWidth(*make_str, *model_str, &sensor_width_mm)) {
++        return focal_length_mm / sensor_width_mm * max_size;
++      }
++    }
++  }
++
++  return std::nullopt;
++}
++
++std::optional<double> Bitmap::ExifLatitude() const {
++  const std::optional<std::string> latitude_ref =
++      GetMetaData("GPS:LatitudeRef");
++  double sign = 1.0;
++  if (latitude_ref.has_value()) {
++    if (*latitude_ref == "N" || *latitude_ref == "n") {
++      sign = 1.0;
++    } else if (*latitude_ref == "S" || *latitude_ref == "s") {
++      sign = -1.0;
++    }
++  }
++  float deg_min_sec[3] = {0.0};
++  if (GetMetaData("GPS:Latitude", "point", &deg_min_sec)) {
++    double latitude =
++        deg_min_sec[0] + deg_min_sec[1] / 60.0 + deg_min_sec[2] / 3600.0;
++    if (latitude > 0 && sign < 0) {
++      latitude *= sign;
++    }
++    return latitude;
++  }
++  return std::nullopt;
++}
++
++std::optional<double> Bitmap::ExifLongitude() const {
++  const std::optional<std::string> longitude_ref =
++      GetMetaData("GPS:LongitudeRef");
++  double sign = 1.0;
++  if (longitude_ref.has_value()) {
++    if (*longitude_ref == "W" || *longitude_ref == "w") {
++      sign = -1.0;
++    } else if (*longitude_ref == "E" || *longitude_ref == "e") {
++      sign = 1.0;
++    }
++  }
++  float deg_min_sec[3] = {0.0};
++  if (GetMetaData("GPS:Longitude", "point", &deg_min_sec)) {
++    double longitude =
++        deg_min_sec[0] + deg_min_sec[1] / 60.0 + deg_min_sec[2] / 3600.0;
++    if (longitude > 0 && sign < 0) {
++      longitude *= sign;
++    }
++    return longitude;
++  }
++  return std::nullopt;
++}
++
++std::optional<double> Bitmap::ExifAltitude() const {
++  const std::optional<std::string> altitude_ref =
++      GetMetaData("GPS:AltitudeRef");
++  double sign = 1.0;
++  if (altitude_ref.has_value()) {
++    if (*altitude_ref == "0") {
++      sign = 1.0;
++    } else if (*altitude_ref == "1") {
++      sign = -1.0;
++    }
++  }
++  float altitude_float = 0.f;
++  if (GetMetaData("GPS:Altitude", "float", &altitude_float)) {
++    double altitude = altitude_float;
++    if (altitude > 0 && sign < 0) {
++      altitude *= sign;
++    }
++    return altitude;
++  }
++  return std::nullopt;
++}
++
++bool Bitmap::Read(const std::filesystem::path& path,
++                  const bool as_rgb,
++                  const bool linearize_colorspace) {
++  if (!ExistsFile(path)) {
++    VLOG(3) << "Failed to read bitmap, because file does not exist";
++    return false;
++  }
++  std::vector<unsigned char> bytes;
++  if (!ReadFileBytes(path, &bytes)) {
++    VLOG(3) << "Failed to read bitmap file";
++    return false;
++  }
++  TjHandle tj(TJINIT_DECOMPRESS);
++  if (!tj.h || tj3DecompressHeader(tj.h, bytes.data(), bytes.size()) != 0) {
++    VLOG(3) << "Failed to read bitmap: not a JPEG file (only JPEG is "
++               "supported in this build)";
++    return false;
++  }
++  const int width = tj3Get(tj.h, TJPARAM_JPEGWIDTH);
++  const int height = tj3Get(tj.h, TJPARAM_JPEGHEIGHT);
++  const int colorspace = tj3Get(tj.h, TJPARAM_COLORSPACE);
++  if (width <= 0 || height <= 0) {
++    return false;
++  }
++  // Accurate DCT and fancy upsampling (libjpeg defaults, as OpenImageIO).
++  tj3Set(tj.h, TJPARAM_FASTDCT, 0);
++  tj3Set(tj.h, TJPARAM_FASTUPSAMPLE, 0);
++  const bool file_is_grey = colorspace == TJCS_GRAY;
++  width_ = width;
++  height_ = height;
++  channels_ = file_is_grey ? 1 : 3;
++  linear_colorspace_ = false;
++  data_.resize(static_cast<size_t>(width_) * height_ * channels_);
++  if (tj3Decompress8(tj.h,
++                     bytes.data(),
++                     bytes.size(),
++                     data_.data(),
++                     width_ * channels_,
++                     file_is_grey ? TJPF_GRAY : TJPF_RGB) != 0) {
++    VLOG(3) << "Failed to decode JPEG: " << tj3GetErrorStr(tj.h);
++    *this = Bitmap();
++    return false;
++  }
++  meta_data_ = std::make_unique<SimpleMetaData>();
++
++  if (linearize_colorspace) {
++    ConvertInPlace(&data_, /*to_linear=*/true);
++    linear_colorspace_ = true;
++  }
++
++  if (as_rgb && channels_ != 3) {
++    *this = CloneAsRGB();
++  } else if (!as_rgb && channels_ != 1) {
++    *this = CloneAsGrey();
++  }
++  return true;
++}
++
++bool Bitmap::Write(const std::filesystem::path& path,
++                   const bool delinearize_colorspace) const {
++  std::string ext = path.extension().string();
++  std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
++  if (ext != ".jpg" && ext != ".jpeg") {
++    LOG(ERROR) << "Only JPEG output is supported in this build: " << path;
++    return false;
++  }
++  int quality = 95;
++  if (auto c = GetMetaData("Compression"); c && c->rfind("jpeg:", 0) == 0) {
++    quality = std::stoi(c->substr(5));
++  }
++  std::vector<uint8_t> out = data_;
++  if (delinearize_colorspace && linear_colorspace_) {
++    ConvertInPlace(&out, /*to_linear=*/false);
++  }
++  TjHandle tj(TJINIT_COMPRESS);
++  if (!tj.h) return false;
++  tj3Set(tj.h, TJPARAM_QUALITY, quality);
++  tj3Set(tj.h, TJPARAM_SUBSAMP, IsGrey() ? TJSAMP_GRAY : TJSAMP_420);
++  unsigned char* jpeg = nullptr;
++  size_t jpeg_size = 0;
++  if (tj3Compress8(tj.h, out.data(), width_, width_ * channels_, height_,
++                   IsGrey() ? TJPF_GRAY : TJPF_RGB, &jpeg, &jpeg_size) != 0) {
++    LOG(ERROR) << "Failed to encode JPEG: " << tj3GetErrorStr(tj.h);
++    tj3Free(jpeg);
++    return false;
++  }
++  std::ofstream file(path, std::ios::binary);
++  file.write(reinterpret_cast<const char*>(jpeg), jpeg_size);
++  tj3Free(jpeg);
++  return static_cast<bool>(file);
++}
++
++void Bitmap::Rescale(const int new_width,
++                     const int new_height,
++                     RescaleFilter filter) {
++  THROW_CHECK_GT(new_width, 0);
++  THROW_CHECK_GT(new_height, 0);
++  std::vector<uint8_t> out(static_cast<size_t>(new_width) * new_height *
++                           channels_);
++  const double sx = static_cast<double>(width_) / new_width;
++  const double sy = static_cast<double>(height_) / new_height;
++  if (filter == RescaleFilter::kBox) {
++    // Area average over the source footprint of each target pixel.
++    for (int y = 0; y < new_height; ++y) {
++      const double y0 = y * sy, y1 = (y + 1) * sy;
++      for (int x = 0; x < new_width; ++x) {
++        const double x0 = x * sx, x1 = (x + 1) * sx;
++        for (int c = 0; c < channels_; ++c) {
++          double acc = 0, wsum = 0;
++          for (int yy = static_cast<int>(y0); yy < std::min<double>(y1, height_); ++yy) {
++            const double wy = std::min<double>(yy + 1, y1) - std::max<double>(yy, y0);
++            for (int xx = static_cast<int>(x0); xx < std::min<double>(x1, width_); ++xx) {
++              const double wx = std::min<double>(xx + 1, x1) - std::max<double>(xx, x0);
++              acc += wx * wy * data_[(static_cast<size_t>(yy) * width_ + xx) * channels_ + c];
++              wsum += wx * wy;
++            }
++          }
++          out[(static_cast<size_t>(y) * new_width + x) * channels_ + c] =
++              static_cast<uint8_t>(std::clamp(acc / wsum + 0.5, 0.0, 255.0));
++        }
++      }
++    }
++  } else {
++    // Bilinear with pixel-centre alignment.
++    for (int y = 0; y < new_height; ++y) {
++      const double fy = std::clamp((y + 0.5) * sy - 0.5, 0.0, height_ - 1.0);
++      const int y0 = static_cast<int>(fy);
++      const int y1 = std::min(y0 + 1, height_ - 1);
++      const double wy = fy - y0;
++      for (int x = 0; x < new_width; ++x) {
++        const double fx = std::clamp((x + 0.5) * sx - 0.5, 0.0, width_ - 1.0);
++        const int x0 = static_cast<int>(fx);
++        const int x1 = std::min(x0 + 1, width_ - 1);
++        const double wx = fx - x0;
++        for (int c = 0; c < channels_; ++c) {
++          auto px = [&](int xx, int yy) {
++            return static_cast<double>(
++                data_[(static_cast<size_t>(yy) * width_ + xx) * channels_ + c]);
++          };
++          const double v = (1 - wy) * ((1 - wx) * px(x0, y0) + wx * px(x1, y0)) +
++                           wy * ((1 - wx) * px(x0, y1) + wx * px(x1, y1));
++          out[(static_cast<size_t>(y) * new_width + x) * channels_ + c] =
++              static_cast<uint8_t>(std::clamp(v + 0.5, 0.0, 255.0));
++        }
++      }
++    }
++  }
++  width_ = new_width;
++  height_ = new_height;
++  data_ = std::move(out);
++}
++
++double Bitmap::Thumbnail(const int max_image_size, RescaleFilter filter) {
++  if (max_image_size <= 0 ||
++      (width_ <= max_image_size && height_ <= max_image_size)) {
++    return 1.0;
++  }
++  const double scale =
++      static_cast<double>(max_image_size) / std::max(width_, height_);
++  const int new_width = std::max(1, static_cast<int>(std::round(width_ * scale)));
++  const int new_height = std::max(1, static_cast<int>(std::round(height_ * scale)));
++  Rescale(new_width, new_height, filter);
++  return scale;
++}
++
++void Bitmap::Rot90(int k) {
++  k = ((k % 4) + 4) % 4;
++  for (int r = 0; r < k; ++r) {
++    // Counter-clockwise by 90 degrees.
++    std::vector<uint8_t> out(data_.size());
++    const int nw = height_, nh = width_;
++    for (int y = 0; y < height_; ++y) {
++      for (int x = 0; x < width_; ++x) {
++        const int ny = width_ - 1 - x, nx = y;
++        std::memcpy(&out[(static_cast<size_t>(ny) * nw + nx) * channels_],
++                    &data_[(static_cast<size_t>(y) * width_ + x) * channels_],
++                    channels_);
++      }
++    }
++    width_ = nw;
++    height_ = nh;
++    data_ = std::move(out);
++  }
++}
++
++Bitmap Bitmap::Clone() const { return *this; }
++
++Bitmap Bitmap::CloneAsGrey() const {
++  if (IsGrey()) {
++    return Clone();
++  } else {
++    Bitmap cloned;
++    cloned.width_ = width_;
++    cloned.height_ = height_;
++    cloned.channels_ = 1;
++    cloned.linear_colorspace_ = linear_colorspace_;
++    cloned.data_.resize(width_ * height_);
++    for (size_t i = 0; i < cloned.data_.size(); ++i) {
++      // The weighted sum is non-negative, so adding 0.5 before truncating is
++      // equivalent to std::round and allows the loop to be vectorized.
++      // NOLINTNEXTLINE(bugprone-incorrect-roundings)
++      cloned.data_[i] = static_cast<uint8_t>(.2126f * data_[3 * i + 0] +
++                                             .7152f * data_[3 * i + 1] +
++                                             .0722f * data_[3 * i + 2] + .5f);
++    }
++    cloned.meta_data_ = SimpleMetaData::Clone(meta_data_);
++    return cloned;
++  }
++}
++
++Bitmap Bitmap::CloneAsRGB() const {
++  if (IsRGB()) {
++    return Clone();
++  } else {
++    THROW_CHECK_EQ(channels_, 1);
++    Bitmap cloned;
++    cloned.width_ = width_;
++    cloned.height_ = height_;
++    cloned.channels_ = 3;
++    cloned.linear_colorspace_ = linear_colorspace_;
++    cloned.data_.resize(width_ * height_ * 3);
++    for (size_t i = 0; i < data_.size(); ++i) {
++      cloned.data_[3 * i + 0] = data_[i];
++      cloned.data_[3 * i + 1] = data_[i];
++      cloned.data_[3 * i + 2] = data_[i];
++    }
++    cloned.meta_data_ = SimpleMetaData::Clone(meta_data_);
++    return cloned;
++  }
++}
++
++void Bitmap::SetJpegQuality(int quality) {
++  THROW_CHECK_GT(quality, 0);
++  THROW_CHECK_LE(quality, 100);
++  SetMetaData("Compression", "jpeg:" + std::to_string(quality));
++}
++
++void Bitmap::SetMetaData(const std::string_view& name,
++                         const std::string_view& type,
++                         const void* value) {
++  THROW_CHECK_NE(type, "string");
++  if (!meta_data_) meta_data_ = std::make_unique<SimpleMetaData>();
++  auto* meta_data = SimpleMetaData::Upcast(meta_data_.get());
++  const size_t n = TypeSize(type);
++  const auto* p = static_cast<const uint8_t*>(value);
++  meta_data->typed[std::string(name)] = {std::string(type),
++                                         std::vector<uint8_t>(p, p + n)};
++}
++
++void Bitmap::SetMetaData(const std::string_view& name,
++                         const std::string_view& value) {
++  if (!meta_data_) meta_data_ = std::make_unique<SimpleMetaData>();
++  auto* meta_data = SimpleMetaData::Upcast(meta_data_.get());
++  meta_data->strings[std::string(name)] = std::string(value);
++}
++
++bool Bitmap::GetMetaData(const std::string_view& name,
++                         const std::string_view& type,
++                         void* value) const {
++  THROW_CHECK_NE(type, "string");
++  if (!meta_data_) return false;
++  auto* meta_data = SimpleMetaData::Upcast(meta_data_.get());
++  auto it = meta_data->typed.find(std::string(name));
++  if (it == meta_data->typed.end() || it->second.first != type) return false;
++  std::memcpy(value, it->second.second.data(), it->second.second.size());
++  return true;
++}
++
++std::optional<std::string> Bitmap::GetMetaData(
++    const std::string_view& name) const {
++  if (!meta_data_) return std::nullopt;
++  auto* meta_data = SimpleMetaData::Upcast(meta_data_.get());
++  auto it = meta_data->strings.find(std::string(name));
++  if (it == meta_data->strings.end()) return std::nullopt;
++  return it->second;
++}
++
++void Bitmap::CloneMetadata(Bitmap* target) const {
++  THROW_CHECK_NOTNULL(target);
++  target->meta_data_ = SimpleMetaData::Clone(meta_data_);
++}
++
++std::ostream& operator<<(std::ostream& stream, const Bitmap& bitmap) {
++  stream << "Bitmap(width=" << bitmap.Width() << ", height=" << bitmap.Height()
++         << ", channels=" << bitmap.Channels() << ")";
++  return stream;
++}
++
++float JetColormap::Red(const float gray) { return Base(gray - 0.25f); }
++
++float JetColormap::Green(const float gray) { return Base(gray); }
++
++float JetColormap::Blue(const float gray) { return Base(gray + 0.25f); }
++
++float JetColormap::Base(const float val) {
++  // NOLINTNEXTLINE(bugprone-branch-clone)
++  if (val <= 0.125f) {
++    return 0.0f;
++  } else if (val <= 0.375f) {
++    return Interpolate(2.0f * val - 1.0f, 0.0f, -0.75f, 1.0f, -0.25f);
++  } else if (val <= 0.625f) {
++    return 1.0f;
++  } else if (val <= 0.87f) {
++    return Interpolate(2.0f * val - 1.0f, 1.0f, 0.25f, 0.0f, 0.75f);
++  } else {
++    return 0.0f;
++  }
++}
++
++float JetColormap::Interpolate(const float val,
++                               const float y0,
++                               const float x0,
++                               const float y1,
++                               const float x1) {
++  return (val - x0) * (y1 - y0) / (x1 - x0) + y0;
++}
++
++}  // namespace colmap
+diff --git a/src/colmap/util/CMakeLists.txt b/src/colmap/util/CMakeLists.txt
+index ca4df3f..504c453 100644
+--- a/src/colmap/util/CMakeLists.txt
++++ b/src/colmap/util/CMakeLists.txt
+@@ -45,7 +45,8 @@ COLMAP_ADD_LIBRARY(
+         logging.h logging.cc
+         glog_macros.h
+         misc.h misc.cc
+-        oiio_utils.h oiio_utils.cc
++        $<$<NOT:$<BOOL:${COLMAP_ANDROID_MINIMAL}>>:oiio_utils.h>
++        $<$<NOT:$<BOOL:${COLMAP_ANDROID_MINIMAL}>>:oiio_utils.cc>
+         opengl_utils.h opengl_utils.cc
+         ply.h ply.cc
+         string.h string.cc
+diff --git a/src/thirdparty/CMakeLists.txt b/src/thirdparty/CMakeLists.txt
+index 48eb529..8df2dc6 100644
+--- a/src/thirdparty/CMakeLists.txt
++++ b/src/thirdparty/CMakeLists.txt
+@@ -24,7 +24,9 @@ set(CLANG_TIDY_EXE "")
+ if(LSD_ENABLED)
+     add_subdirectory(LSD)
+ endif()
+-add_subdirectory(PoissonRecon)
++if(NOT COLMAP_ANDROID_MINIMAL)
++    add_subdirectory(PoissonRecon)
++endif()
+ if(GPU_ENABLED)
+     add_subdirectory(SiftGPU)
+ endif()
+@@ -63,7 +65,9 @@ if(FETCH_FAISS)
+     # Use dynamic dispatch (dd) to automatically select the highest SIMD
+     # instruction set supported by the target machine (e.g., AVX2, AVX512).
+     # Dynamic dispatch is not supported on MSVC (faiss v1.14.1).
+-    if(NOT IS_MSVC)
++    if(ANDROID)
++        set(FAISS_OPT_LEVEL generic)
++    elseif(NOT IS_MSVC)
+         set(FAISS_OPT_LEVEL dd)
+     endif()
+     set(FAISS_ENABLE_GPU OFF)

@@ -1,0 +1,9 @@
+/* Only the C interface and JNI entry points are exported. */
+{
+  global:
+    sfm_*;
+    Java_sfm_engine_SfmNative_*;
+    JNI_OnLoad;
+  local:
+    *;
+};

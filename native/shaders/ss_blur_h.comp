@@ -1,0 +1,13 @@
+#version 450
+// _vl_sift_smooth, second pass: horizontal Gaussian, tmp -> oct[dst].
+#include "common.glsl"
+void main() {
+  const uint x = gl_GlobalInvocationID.x, y = gl_GlobalInvocationID.y;
+  if (x >= pc.w || y >= pc.h) return;
+  precise float acc = 0.0;
+  for (int j = 0; j <= 2 * pc.r; ++j) {
+    const int xx = clamp(int(x) - pc.r + j, 0, int(pc.w) - 1);
+    acc = SFM_MAC(tmp[y * pc.w + uint(xx)], kern[pc.k + uint(2 * pc.r - j)], acc);
+  }
+  oct[pc.dst + y * pc.w + x] = acc;
+}

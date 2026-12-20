@@ -1,0 +1,14 @@
+#version 450
+// _vl_sift_smooth, first pass: vertical Gaussian, oct[src] -> tmp, pad by continuity.
+// Same coefficients and the same summation order as vl_imconvcol_vf (FMA per tap).
+#include "common.glsl"
+void main() {
+  const uint x = gl_GlobalInvocationID.x, y = gl_GlobalInvocationID.y;
+  if (x >= pc.w || y >= pc.h) return;
+  precise float acc = 0.0;
+  for (int j = 0; j <= 2 * pc.r; ++j) {
+    const int yy = clamp(int(y) - pc.r + j, 0, int(pc.h) - 1);
+    acc = SFM_MAC(oct[pc.src + uint(yy) * pc.w + x], kern[pc.k + uint(2 * pc.r - j)], acc);
+  }
+  tmp[y * pc.w + x] = acc;
+}

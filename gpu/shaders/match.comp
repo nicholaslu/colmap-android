@@ -1,0 +1,67 @@
+#version 450
+// Exact nearest + second-nearest neighbour for SIFT descriptors (unit vectors):
+// GEMM-style tiles of 64 queries x 64 database descriptors, 4x4 per thread.
+// out[q] = (best dot, second dot, best index as float bits, 0)
+#ifdef FP16
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#define VEC f16vec4
+#else
+#define VEC vec4
+#endif
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(std430, binding = 0) readonly buffer A { VEC a[]; };  // n1 x 32
+layout(std430, binding = 1) readonly buffer B { VEC b[]; };  // n2 x 32
+layout(std430, binding = 2) writeonly buffer O { vec4 o[]; };
+layout(push_constant) uniform P { uint n1; uint n2; } pc;
+shared VEC As[64][4];
+shared VEC Bs[64][5];  // padded against bank conflicts
+shared vec4 red[16][64];
+
+void main() {
+  const uint tx = gl_LocalInvocationID.x, ty = gl_LocalInvocationID.y;
+  const uint tid = ty * 16u + tx;
+  const uint q0 = gl_WorkGroupID.x * 64u;
+  float best[4], second[4];
+  uint bidx[4];
+  for (int i = 0; i < 4; ++i) { best[i] = -2.0; second[i] = -2.0; bidx[i] = 0xffffffffu; }
+  const uint lr = tid >> 2u, lc = tid & 3u;
+  for (uint j0 = 0u; j0 < pc.n2; j0 += 64u) {
+    float acc[4][4];
+    for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) acc[i][j] = 0.0;
+    for (uint k = 0u; k < 32u; k += 4u) {
+      const uint qa = q0 + lr, qb = j0 + lr;
+      As[lr][lc] = qa < pc.n1 ? a[qa * 32u + k + lc] : VEC(0);
+      Bs[lr][lc] = qb < pc.n2 ? b[qb * 32u + k + lc] : VEC(0);
+      barrier();
+      for (uint c = 0u; c < 4u; ++c) {
+        VEC av[4], bv[4];
+        for (int i = 0; i < 4; ++i) { av[i] = As[ty * 4u + uint(i)][c]; bv[i] = Bs[tx * 4u + uint(i)][c]; }
+        for (int i = 0; i < 4; ++i)
+          for (int j = 0; j < 4; ++j) acc[i][j] += float(dot(av[i], bv[j]));
+      }
+      barrier();
+    }
+    for (int j = 0; j < 4; ++j) {
+      const uint jj = j0 + tx * 4u + uint(j);
+      if (jj >= pc.n2) break;
+      for (int i = 0; i < 4; ++i) {
+        const float d = acc[i][j];
+        if (d > best[i]) { second[i] = best[i]; best[i] = d; bidx[i] = jj; }
+        else if (d > second[i]) second[i] = d;
+      }
+    }
+  }
+  for (int i = 0; i < 4; ++i)
+    red[tx][ty * 4u + uint(i)] = vec4(best[i], second[i], uintBitsToFloat(bidx[i]), 0.0);
+  barrier();
+  if (tid < 64u && q0 + tid < pc.n1) {
+    vec4 r = red[0][tid];
+    for (uint t = 1u; t < 16u; ++t) {
+      const vec4 s = red[t][tid];
+      if (s.x > r.x) { r.y = max(r.x, s.y); r.x = s.x; r.z = s.z; }
+      else r.y = max(r.y, s.x);
+    }
+    o[q0 + tid] = r;
+  }
+}

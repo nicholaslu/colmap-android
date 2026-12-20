@@ -1,0 +1,26 @@
+#version 450
+// mode 0: dst = a - b (difference of Gaussians)
+// mode 1: dst = a sampled at 2x (downsample, w,h = output size, sw = source width)
+// mode 2: dst = bilinear 2x upsample of a (w,h = output size, sw,sh = source size)
+layout(local_size_x = 64, local_size_y = 4) in;
+layout(std430, binding = 0) readonly buffer A { float a[]; };
+layout(std430, binding = 1) readonly buffer B { float b[]; };
+layout(std430, binding = 2) writeonly buffer O { float dst[]; };
+layout(push_constant) uniform P { uint w; uint h; uint mode; uint sw; uint sh; } pc;
+void main() {
+  const uint x = gl_GlobalInvocationID.x, y = gl_GlobalInvocationID.y;
+  if (x >= pc.w || y >= pc.h) return;
+  const uint i = y * pc.w + x;
+  if (pc.mode == 0u) {
+    dst[i] = a[i] - b[i];
+  } else if (pc.mode == 1u) {
+    dst[i] = a[(2u * y) * pc.sw + 2u * x];
+  } else {
+    const float fx = 0.5 * float(x), fy = 0.5 * float(y);
+    const uint x0 = min(uint(fx), pc.sw - 1u), y0 = min(uint(fy), pc.sh - 1u);
+    const uint x1 = min(x0 + 1u, pc.sw - 1u), y1 = min(y0 + 1u, pc.sh - 1u);
+    const float ax = fx - float(x0), ay = fy - float(y0);
+    dst[i] = mix(mix(a[y0 * pc.sw + x0], a[y0 * pc.sw + x1], ax),
+                 mix(a[y1 * pc.sw + x0], a[y1 * pc.sw + x1], ax), ay);
+  }
+}

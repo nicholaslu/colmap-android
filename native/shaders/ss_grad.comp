@@ -1,0 +1,43 @@
+#version 450
+// update_gradient for one level: oct[src] -> grad[dst] as (vl_fast_sqrt_f, vl_mod_2pi_f(vl_fast_atan2_f)).
+#include "common.glsl"
+const float PI_F = 3.14159265358979;
+float fast_resqrt(float x) {
+  precise float xhalf = 0.5 * x;
+  float u = intBitsToFloat(0x5f3759df - (floatBitsToInt(x) >> 1));
+  precise float t = xhalf * u;
+  u = u * fma(-t, u, 1.5);
+  t = xhalf * u;
+  u = u * fma(-t, u, 1.5);
+  return u;
+}
+float fast_sqrt(float x) { precise float r = x * fast_resqrt(x); return x <= 1e-8 ? 0.0 : r; }
+float fast_atan2(float y, float x) {
+  precise float abs_y = abs(y) + 1.19209290e-07;
+  precise float r, angle;
+  if (x >= 0.0) { r = (x - abs_y) / (x + abs_y); angle = PI_F / 4.0; }
+  else { r = (x + abs_y) / (abs_y - x); angle = 3.0 * PI_F / 4.0; }
+  angle = fma(fma(0.1821 * r, r, -0.9675), r, angle);
+  return y < 0.0 ? -angle : angle;
+}
+void main() {
+  const uint x = gl_GlobalInvocationID.x, y = gl_GlobalInvocationID.y;
+  if (x >= pc.w || y >= pc.h) return;
+  const uint i = pc.src + y * pc.w + x;
+  const uint xo = 1u, yo = pc.w;
+  precise float gx, gy;
+  if (pc.w == 1u) gx = 0.0;  // not reached for real images
+  else if (x == 0u) gx = oct[i + xo] - oct[i];
+  else if (x == pc.w - 1u) gx = oct[i] - oct[i - xo];
+  else gx = 0.5 * (oct[i + xo] - oct[i - xo]);
+  if (y == 0u) gy = oct[i + yo] - oct[i];
+  else if (y == pc.h - 1u) gy = oct[i] - oct[i - yo];
+  else gy = 0.5 * (oct[i + yo] - oct[i - yo]);
+  precise float m2 = fma(gx, gx, gy * gy);
+  precise float a = fast_atan2(gy, gx) + 2.0 * PI_F;
+  while (a > 2.0 * PI_F) a -= 2.0 * PI_F;
+  while (a < 0.0) a += 2.0 * PI_F;
+  const uint o = pc.dst + 2u * (y * pc.w + x);
+  grad[o] = fast_sqrt(m2);
+  grad[o + 1u] = a;
+}
