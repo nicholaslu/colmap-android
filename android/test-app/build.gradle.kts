@@ -15,7 +15,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = 1
-        versionName = "0.1"
+        versionName = rootProject.file("../VERSION").readText().trim()
         ndk { abiFilters += "arm64-v8a" }
     }
     buildTypes {
@@ -30,8 +30,12 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     packaging {
-        // libsfm.so is stripped by build_android.sh already; keep it byte-identical.
-        jniLibs.keepDebugSymbols += "**/libsfm.so"
+        // libcolmap_android.so is stripped by build_android.sh already; keep it byte-identical.
+        jniLibs.keepDebugSymbols += "**/libcolmap_android.so"
         jniLibs.useLegacyPackaging = false // stored uncompressed, 16 KB aligned in the APK
     }
+}
+
+dependencies {
+    implementation(project(":colmap"))
 }

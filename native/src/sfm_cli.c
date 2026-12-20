@@ -1,4 +1,4 @@
-/* sfm_cli: command-line front end of libsfm.so (same code path as the app).
+/* sfm_cli: command-line front end of libcolmap_android.so (same code path as the app).
  *
  *   sfm_cli key=value [key=value ...]
  *   sfm_cli @options.txt            (one key=value per line)

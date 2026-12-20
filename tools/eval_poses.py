@@ -27,7 +27,8 @@ def qvec_to_R(q):
 
 def read_images_txt(path):
     """name -> (R_w2c, t_w2c). Validates the two-lines-per-image layout."""
-    lines = [l.rstrip("\n") for l in open(path) if not l.startswith("#")]
+    with open(path) as f:
+        lines = [l.rstrip("\n") for l in f if not l.startswith("#")]
     out = {}
     i = 0
     while i < len(lines):

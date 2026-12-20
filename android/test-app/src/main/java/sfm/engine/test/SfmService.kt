@@ -169,7 +169,7 @@ class SfmService : Service() {
             PendingIntent.FLAG_IMMUTABLE)
         val b = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("SfM test")
+            .setContentTitle("COLMAP Android test")
             .setContentText(text)
             .setOngoing(ongoing)
             .setOnlyAlertOnce(true)

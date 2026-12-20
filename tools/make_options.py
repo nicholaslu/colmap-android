@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write a libsfm options file: make_options.py <intrinsics.json> <image_dir>
+"""Write a libcolmap_android options file: make_options.py <intrinsics.json> <image_dir>
 <output_dir> [key=value ...] > options.txt"""
 import json
 import sys

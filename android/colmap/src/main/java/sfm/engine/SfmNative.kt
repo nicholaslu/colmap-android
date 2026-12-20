@@ -1,13 +1,13 @@
 package sfm.engine
 
 /**
- * Kotlin binding of libsfm.so (see native/include/sfm_api.h for the options).
+ * Kotlin binding of libcolmap_android.so, COLMAP for camera poses (see native/include/sfm_api.h for the options).
  * The library never lets a C++ exception escape; failures come back as codes.
  * run() blocks: call it from a worker thread; cancel() may be called from any thread.
  */
 object SfmNative {
     init {
-        System.loadLibrary("sfm")
+        System.loadLibrary("colmap_android")
     }
 
     const val OK = 0

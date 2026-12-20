@@ -1,5 +1,14 @@
 # Structure-from-motion on an Android phone: results and recommendation
 
+> **This is the record of the feasibility study (version 0.1.0, 2026-12-19 to 2026-12-21).** The
+> project was renamed afterwards, so the names and hashes below are the old ones:
+> `libsfm.so` is now `libcolmap_android.so`, `out/sfm-test.apk` is `out/colmap-android-test.apk`,
+> `app-test/` is `android/` and `gpu/` is `experiments/gpu-benchmark/`. See `CHANGELOG.md`.
+>
+> **Correction to risk 1 below:** the image count and the reprojection error do *not* reveal
+> misplaced images (measured in `reports/stage1_rerun.md`). Check the poses against something
+> independent, such as motion capture.
+
 Measured on 2026-12-19/20. The phone was a POCO F7 (Snapdragon 8s Gen 4, Android 17, HyperOS 4.0.2), on the charger. The desktop reference was an Apple M4 Mac. Every number is measured unless it is marked as an estimate. Details are in `reports/`.
 
 ## Recommendation

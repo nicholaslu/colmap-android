@@ -1,0 +1,31 @@
+# Changelog
+
+## 0.2.0
+
+- Renamed the project from `sfm-android` to `colmap-android`, and the library from `libsfm.so` to
+  `libcolmap_android.so`. The functions (`sfm_*`) and the Kotlin class (`sfm.engine.SfmNative`)
+  keep their names.
+- The library also comes as an AAR, with its Kotlin class, R8 rules and licence texts.
+- Full licence texts in `THIRD_PARTY_NOTICES.txt`, shipped in the AAR and the test app.
+- Unusable input (no images, unreadable priors file) returns `SFM_ERR_INPUT`, as `sfm_api.h`
+  says. It returned `SFM_ERR_ARGS`.
+- The version comes from one place, the `VERSION` file.
+- Tests: the tools and packaging on the computer, and the library on a phone.
+- New layout: `android/` (was `app-test/`), `experiments/gpu-benchmark/` (was `gpu/`) and
+  `docs/study/` (was `RESULTS.md` and `reports/`).
+
+Checked on 2026-12-21: two clean builds in different folders gave byte-identical files. On the
+POCO F7 with `gpu=1`, the command-line program placed 300/300 images of the study's test set in
+one model, with a median error of 0.026° and 0.58 mm, in 395 s with a peak of 2.28 GB. The test
+app builds, but this version of it has not been run on a phone.
+
+| File | SHA-256 |
+|---|---|
+| `libcolmap_android.so` | `09c7ff4be3a931cba14e11afba96eea59444632f31c0e950dc23c3bd36a1fcbb` |
+| `sfm_cli` | `07dd5df262185f4e5ee358e801994aae50928990a2ceee4c8c658244f80a7247` |
+| `colmap-android.aar` | `8db0c4ec49b59263b1507d6fb6b2d7523c938547a9b8e1221daeb4d1b4334cda` |
+
+## 0.1.0
+
+The feasibility study, 2026-12-19 to 2026-12-21: COLMAP 4.2.1 built for Android and measured on a
+POCO F7. See `docs/study/RESULTS.md`.

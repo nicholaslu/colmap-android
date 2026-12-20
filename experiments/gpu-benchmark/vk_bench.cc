@@ -1,6 +1,6 @@
 // GPU (Vulkan compute) vs CPU micro-benchmarks for the two SIFT stages that
 // map well to a GPU: descriptor matching and the Gaussian scale space.
-// Exploration only: not part of libsfm.so.
+// Exploration only: not part of libcolmap_android.so.
 //
 // usage: vk_bench info
 //        vk_bench match <desc.bin> [threads] [reps]
@@ -27,7 +27,7 @@
 extern "C" {
 #include "VLFeat/sift.h"  // VLFeat as vendored in COLMAP
 }
-#include "vk_sift.h"  // GPU scale space used by libsfm
+#include "vk_sift.h"  // GPU scale space used by libcolmap_android
 
 static const uint32_t kMatchSpv[] =
 #include "match.inc"
@@ -793,7 +793,7 @@ static int CmdSiftProf(const char* path, int omin, int threads, int reps, bool g
   return 0;
 }
 
-// GPU scale space (libsfm's vk_sift.cc) against VLFeat on the CPU, octave by
+// GPU scale space (libcolmap_android's vk_sift.cc) against VLFeat on the CPU, octave by
 // octave: Gaussian levels, gradients, keypoints, orientations, descriptors.
 static int CmdSiftCmp(const char* path, int omin) {
   int w, h;

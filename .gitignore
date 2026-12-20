@@ -1,16 +1,16 @@
 # Build work folder: downloaded sources and toolchain output (build_android.sh fetches them again)
 /build/
-/third_party/
 
-# Build results: reproducible, hashes are in RESULTS.md
+# Build results: reproducible, hashes are in CHANGELOG.md
 /out/
-/app-test/app/src/main/jniLibs/
+/android/colmap/src/main/jniLibs/
+/android/colmap/src/main/assets/
 
 # Gradle, Android Studio, Python
 .gradle/
 .kotlin/
-/app-test/build/
-/app-test/app/build/
+/android/build/
+/android/*/build/
 local.properties
 .idea/
 *.iml

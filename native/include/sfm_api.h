@@ -1,5 +1,5 @@
 /*
- * sfm_api.h - C interface of libsfm.so (structure-from-motion, poses only).
+ * sfm_api.h - C interface of libcolmap_android.so (structure-from-motion, poses only).
  *
  * All functions are thread-safe with respect to sfm_cancel(), never throw,
  * and never let a C++ exception cross this interface.

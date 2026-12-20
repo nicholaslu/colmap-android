@@ -1,63 +1,93 @@
-# sfm-android – camera poses from drone images on the phone
+# colmap-android
 
-Standalone feasibility project: COLMAP 4.2.1 structure-from-motion built as **one**
-Android library (`libsfm.so`, arm64-v8a, minSdk 26) with a small C/JNI interface, a
-command-line runner for `adb shell`, and a minimal test app. Poses only: no dense
-reconstruction, meshing or viewer.
+[COLMAP](https://github.com/colmap/colmap) 4.2.1 for Android: a native library that works out the
+camera pose of every image of a video, on the phone itself.
 
-## Build (one script)
+It is one file, `libcolmap_android.so` (arm64-v8a, Android 8.0 or later), with a small C and Kotlin
+interface. It gives **camera poses only**: no dense reconstruction, mesh or viewer. COLMAP is
+patched to build for Android and trimmed to what this needs. This is not an official COLMAP project.
+
+| 300 images, 1080p, on a POCO F7 | CPU only | With the phone's GPU |
+|---|---|---|
+| Time | 10.4 min | 6.8 min |
+| Peak memory | 2.36 GB | 2.28 GB |
+| Median error | 0.022°, 0.81 mm | 0.024°, 0.62 mm |
+
+Measured with version 0.1.0 on rendered images of a room ([study](docs/study/RESULTS.md)).
+**Real drone video has not been tested yet**, and it will be harder: motion blur, rolling shutter,
+plain walls.
+
+## Use it in an app
+
+Add `out/colmap-android.aar` and call `sfm.engine.SfmNative`:
+
+```kotlin
+val job = SfmNative.create()
+val code = SfmNative.run(job, options) { stage, fraction, message -> /* progress */ }  // blocks
+if (code != SfmNative.OK) Log.e(TAG, SfmNative.lastError(job))
+SfmNative.destroy(job)
 ```
-./build_android.sh          # deps -> COLMAP -> libsfm.so + sfm_cli -> checks -> test APK
-./build_android.sh native   # only libsfm.so / sfm_cli (+ checks)
-./build_android.sh app      # only out/sfm-test.apk
+
+`options` is text, one `key=value` per line. [docs/integration.md](docs/integration.md) has a full
+example and what to watch for (memory, its own process, cancelling, licences).
+
+**Input:** a folder of JPEGs from one camera, named `<time stamp in ns>.jpg`, and the camera's
+intrinsics (OpenCV model). Approximate poses are optional; they only help to pick image pairs.
+
+**Output**, in the folder you choose:
+
+- `images.txt`: one pose per image, in COLMAP's text format (world-to-camera, OpenCV axes)
+- `report.json`: images registered, number of models, reprojection error, time and memory
+- `sfm.log`: the detailed log
+
+## Build
+
+```bash
+./build_android.sh
 ```
-Needs: Android SDK with NDK 27.3.13750724 (r27d), CMake 3.31.6, build-tools 35.0.0,
-platform android-35; JDK 17; curl, git, unzip. Every download is pinned with SHA-256
-in `deps.lock`; COLMAP is pinned by commit and patched by `patches/colmap-4.2.1-android.patch`.
 
-Outputs: `out/arm64-v8a/libsfm.so`, `out/arm64-v8a/sfm_cli`, `out/arm64-v8a/checks.txt`
-(`nm -D`, NEEDED, ELF LOAD alignment – the build fails if a check fails), `out/sfm-test.apk`.
+This downloads the pinned sources (SHA-256 checked), builds everything, checks the result and
+writes it to `out/`. It needs macOS, JDK 17 and the Android SDK with NDK 27.3.13750724 (r27d),
+CMake 3.31.6, build-tools 35.0.0 and platform 35, plus a few GB of disk space. The other commands
+are listed at the top of the script.
 
-## Interface
-C: `native/include/sfm_api.h` (options documented there). Kotlin/JNI: `sfm.engine.SfmNative`
-(`app-test/app/src/main/java/sfm/engine/SfmNative.kt`). Exported symbols: `sfm_*`,
-`Java_sfm_engine_SfmNative_*`, `JNI_OnLoad` – nothing else. libc++ and all dependencies
-are linked statically; the library needs only `libc`, `libm`, `libdl`, `liblog`.
+| Output | What it is |
+|---|---|
+| `out/colmap-android.aar` | The library for an app: `.so`, Kotlin class, R8 rules, licence texts |
+| `out/arm64-v8a/libcolmap_android.so` | The library on its own |
+| `out/arm64-v8a/sfm_cli` | Command-line program for `adb shell` |
+| `out/colmap-android-test.apk` | Test app |
 
-Input: folder of `<stamp ns>.jpg`, one camera, intrinsics `fx fy cx cy k1 k2 p1 p2 k3`
-(OpenCV model and pixel origin), optional approximate poses (COLMAP `images.txt`) used only
-to pick loop-closing pairs. Output: `images.txt` (COLMAP text, world-to-camera, OpenCV axes,
-original names, each image line followed by its 2D-point line), `report.json`, `sfm.log`.
-`report.json` `peak_rss_mb` is the job's own peak memory, also when one process runs several jobs.
+The build fails if the library exports anything but its interface, takes C++ symbols from another
+library, needs `libc++_shared.so` or OpenCV, or isn't aligned for 16 KB pages.
 
-## Speed options
-`gpu=1` builds SIFT's scale space with Vulkan compute (shaders in `native/shaders/`, compiled
-by the NDK's `glslc` during the build; `libvulkan.so` is opened at run time, so the library
-still loads and runs on the CPU without Vulkan). Off by default, because the original target
-was CPU only. The bundle-adjustment solver defaults are tuned for the phone and give the same results
-as COLMAP's; `ba_global_ratio=1.25 ba_local_refinements=1` trades some accuracy for ~30 %
-faster mapping (not the default).
-`profile=1` writes every Ceres report to `sfm.log` (`tools/mapping_profile.py`,
-`tools/ba_overhead.py`). Details: `reports/gpu_sift_and_mapping.md`.
+## Test
 
-## Test app
-`app-test/` (AGP 8.7.3, Kotlin 2.1.0, compileSdk 35, application id `sfm.engine.test`).
-Copy a dataset to `/sdcard/Android/data/sfm.engine.test/files/datasets/<name>/`
-(`images/`, `intrinsics.json`, optional `priors.txt`, `options_extra.txt`), press Start.
-Open the app once first so Android creates that folder. Files that `adb push` puts there
-belong to the shell user and are owner-only, so make them readable for the app:
+```bash
+python3 tests/test_tools.py
 ```
-D=/sdcard/Android/data/sfm.engine.test/files/datasets/room300
-adb shell am start -W -n sfm.engine.test/.MainActivity
-adb shell mkdir -p $D && adb push images intrinsics.json $D/ && adb shell chmod -R 777 $D
+
+```bash
+tests/phone_test.sh
 ```
-Results go to `<dataset>/out_<mapper>_<time>/` (`images.txt`, `report.json`, `sfm.log`,
-`progress.csv`, `app_summary.json`); the test app makes them readable for `adb pull`.
-The job runs in a foreground service in its own process (`:sfm`), so a native crash cannot
-take down the UI; progress, thermal status and cancel are in the app and the notification.
 
-## Tools
-`tools/` – dataset preparation (ETH3D, synthetic Blender room), desktop baselines
-(COLMAP, OpenMVG), pose evaluation (sim3 alignment), phone runner (`phone_run.sh`).
+The first needs only numpy. The second runs the library on a phone over `adb` without installing
+anything; give it a dataset folder to test a full reconstruction too.
 
-Results and recommendation: `RESULTS.md`. Licences: `LICENSES.md`. Reports: `reports/`.
+## Layout
+
+| Folder | Contents |
+|---|---|
+| `native/` | C interface (`include/sfm_api.h`), the engine on top of COLMAP, JNI, GPU shaders |
+| `android/` | Gradle project: `colmap` (the AAR) and `test-app` |
+| `patches/` | The changes to COLMAP |
+| `tests/`, `tools/` | Tests; phone runner, pose evaluation, dataset and desktop tools |
+| `docs/` | Integration guide, and the study with all measurements |
+| `experiments/` | The GPU benchmark behind the decision to run SIFT on the GPU |
+
+`deps.lock` pins every dependency, `VERSION` holds the version, and `CHANGELOG.md` the history.
+
+## Licences
+
+[LICENSES.md](LICENSES.md) lists everything that is linked in: all permissive, no GPL or LGPL code.
+`THIRD_PARTY_NOTICES.txt` has the full texts, which must ship with any app that uses the library.

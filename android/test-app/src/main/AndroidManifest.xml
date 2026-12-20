@@ -8,7 +8,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="SfM test"
+        android:label="COLMAP Android test"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity
             android:name=".MainActivity"

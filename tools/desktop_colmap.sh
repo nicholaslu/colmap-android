@@ -11,7 +11,7 @@ COLMAP=${COLMAP:-colmap}
 mkdir -p "$OUT"
 DB="$OUT/database.db"
 rm -f "$DB"
-# intrinsics.json uses the OpenCV pixel origin; COLMAP's is +0.5 (as libsfm does).
+# intrinsics.json uses the OpenCV pixel origin; COLMAP's is +0.5 (as libcolmap_android does).
 PARAMS=$("$PY" -I -c 'import json,sys;d=json.load(open(sys.argv[1]));d["cx"]+=0.5;d["cy"]+=0.5;print(",".join(repr(float(d[k])) for k in ("fx","fy","cx","cy","k1","k2","p1","p2","k3"))+",0,0,0")' "$SCENE/intrinsics.json")
 
 t() { # t <label> cmd...  -> wall time and peak RSS into $OUT/times.txt

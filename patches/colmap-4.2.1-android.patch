@@ -380,7 +380,7 @@ index a51f4bb..1e4e1a3 100644
    bool Check() const;
  };
  
-+// sfm-android: process-wide adjustments applied by
++// colmap-android: process-wide adjustments applied by
 +// CeresBundleAdjustmentOptions::CreateSolverOptions (set by the host app).
 +// Defaults change nothing.
 +struct CeresSolverTuning {
@@ -537,7 +537,7 @@ index c39d5c5..9db54ff 100644
  std::unique_ptr<FeatureExtractor> CreateSiftFeatureExtractor(
      const FeatureExtractionOptions& options);
  
-+// sfm-android: optional replacement for VLFeat's Gaussian scale space in the
++// colmap-android: optional replacement for VLFeat's Gaussian scale space in the
 +// CPU SIFT extractor (e.g. a GPU implementation). The hook must follow the
 +// contract of vl_sift_process_first_octave / vl_sift_process_next_octave and
 +// leave the octave levels (and optionally the current gradient) in VLFeat's

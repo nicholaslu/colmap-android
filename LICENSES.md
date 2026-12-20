@@ -1,7 +1,11 @@
-# Licences of everything linked into libsfm.so
+# Licences of everything linked into libcolmap_android.so
+
+The full licence texts are in `THIRD_PARTY_NOTICES.txt` (written by `./build_android.sh notices`).
+The AAR carries them as the asset `colmap-android/THIRD_PARTY_NOTICES.txt`, so an app that uses
+the AAR ships them; show them in its licences screen as well.
 
 Source of truth for versions and checksums: `deps.lock`. Archives that actually
-contributed object code were read from the linker map (`build/build/native/libsfm.map`).
+contributed object code were read from the linker map (`build/build/native/libcolmap_android.map`).
 
 | Component | Version | Licence | Linked how | Notes |
 |---|---|---|---|---|

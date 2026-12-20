@@ -17,7 +17,7 @@ RUN_ID=$(date +%Y%m%d_%H%M%S)
 mkdir -p "$RES"
 
 "${A[@]}" shell mkdir -p $DEV/bin $DEV/data/$NAME
-"${A[@]}" push -q "$ROOT/out/arm64-v8a/libsfm.so" "$ROOT/out/arm64-v8a/sfm_cli" $DEV/bin/
+"${A[@]}" push -q "$ROOT/out/arm64-v8a/libcolmap_android.so" "$ROOT/out/arm64-v8a/sfm_cli" $DEV/bin/
 "${A[@]}" shell chmod 755 $DEV/bin/sfm_cli
 if [ "${PUSH:-1}" = 1 ]; then
   "${A[@]}" shell rm -rf $DEV/data/$NAME/images
@@ -74,6 +74,7 @@ RC=$?
 set -e
 T1=$(date +%s)
 kill $TPID $MPID 2>/dev/null || true
+wait $TPID $MPID 2>/dev/null || true  # quietly
 echo "rc=$RC wall_host_s=$((T1 - T0))" | tee "$RES/rc.txt"
 "${A[@]}" pull -q $OUTD/images.txt "$RES/" || true
 "${A[@]}" pull -q $OUTD/report.json "$RES/" || true

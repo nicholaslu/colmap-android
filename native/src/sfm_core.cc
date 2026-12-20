@@ -1,5 +1,5 @@
 // SfM pipeline on top of COLMAP 4.2.1 (poses only) and the C interface of
-// libsfm.so. Nothing in here may let an exception escape an extern "C"
+// libcolmap_android.so. Nothing in here may let an exception escape an extern "C"
 // function.
 
 #include "sfm_api.h"
@@ -47,7 +47,7 @@
 #include <vector>
 
 #ifndef SFM_VERSION
-#define SFM_VERSION "0.1.0"
+#define SFM_VERSION "unknown"  // set by the build from the VERSION file
 #endif
 
 namespace fs = std::filesystem;
@@ -61,7 +61,11 @@ struct Cancelled : std::runtime_error {
   Cancelled() : std::runtime_error("cancelled") {}
 };
 
-// Stops a Ceres solve after the current iteration once the job is cancelled.
+// Input that cannot be used (SFM_ERR_INPUT), as opposed to a bad option.
+struct InputError : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 // COLMAP's SIFT scale-space hook backed by the Vulkan implementation.
 class VkScaleSpaceHook : public colmap::SiftScaleSpaceHook {
  public:
@@ -81,6 +85,7 @@ struct GpuInfo {
   sfm::VkSiftScaleSpace::Stats stats;
 };
 
+// Stops a Ceres solve after the current iteration once the job is cancelled.
 struct StopCallback : ceres::IterationCallback {
   explicit StopCallback(std::function<bool()> s) : stop(std::move(s)) {}
   ceres::CallbackReturnType operator()(const ceres::IterationSummary&) override {
@@ -330,7 +335,7 @@ struct PriorPose {
 std::map<std::string, PriorPose> ReadPriors(const fs::path& path) {
   std::map<std::string, PriorPose> out;
   std::ifstream f(path);
-  if (!f) throw std::invalid_argument("cannot read priors file");
+  if (!f) throw InputError("cannot read priors file");
   std::string line;
   bool expect_points = false;
   while (std::getline(f, line)) {
@@ -340,7 +345,7 @@ std::map<std::string, PriorPose> ReadPriors(const fs::path& path) {
     std::istringstream s(line);
     long id; double qw, qx, qy, qz, tx, ty, tz; long cam; std::string name;
     if (!(s >> id >> qw >> qx >> qy >> qz >> tx >> ty >> tz >> cam >> name))
-      throw std::invalid_argument("bad line in priors file");
+      throw InputError("bad line in priors file");
     const Eigen::Matrix3d R =
         Eigen::Quaterniond(qw, qx, qy, qz).normalized().toRotationMatrix();
     PriorPose p;
@@ -591,7 +596,7 @@ int RunJob(sfm_job* job, const char* options_text, sfm_progress_fn cb,
   const auto t_job = Clock::now();
   JobPeakRss peak;
   Options o = ToOptions(ParseOptions(options_text));
-  if (!fs::is_directory(o.image_dir)) throw std::invalid_argument("image_dir is not a folder");
+  if (!fs::is_directory(o.image_dir)) throw InputError("image_dir is not a folder");
   fs::create_directories(o.output_dir);
   fs::create_directories(o.work_dir);
 
@@ -638,7 +643,7 @@ int RunJob(sfm_job* job, const char* options_text, sfm_progress_fn cb,
   // ---- setup
   prog.Set(SFM_STAGE_SETUP, 0, "listing images");
   const std::vector<std::string> names = ListImages(o.image_dir);
-  if (names.size() < 2) throw std::invalid_argument("need at least 2 .jpg images in image_dir");
+  if (names.size() < 2) throw InputError("need at least 2 .jpg images in image_dir");
   std::map<std::string, PriorPose> priors;
   if (!o.priors.empty()) priors = ReadPriors(o.priors);
   PairStats pair_stats;
@@ -893,6 +898,9 @@ SFM_API int sfm_run(sfm_job* job, const char* options_text,
   } catch (const Cancelled&) {
     job->last_error = "cancelled";
     rc = SFM_ERR_CANCELLED;
+  } catch (const InputError& e) {
+    job->last_error = e.what();
+    rc = SFM_ERR_INPUT;
   } catch (const std::invalid_argument& e) {
     job->last_error = e.what();
     rc = SFM_ERR_ARGS;

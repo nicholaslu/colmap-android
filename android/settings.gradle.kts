@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "sfm-test"
-include(":app")
+rootProject.name = "colmap-android"
+include(":colmap", ":test-app")

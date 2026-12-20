@@ -1,20 +1,30 @@
 #!/usr/bin/env bash
-# One-script, reproducible build of the SfM native library for Android.
+# One-script, reproducible build of COLMAP for Android (camera poses only).
 #
-#   ./build_android.sh            # everything: deps, COLMAP, libsfm.so, sfm_cli
-#   ./build_android.sh native     # only re-build libsfm.so / sfm_cli
-#   ./build_android.sh app        # only the test app (out/sfm-test.apk)
+#   ./build_android.sh            # everything below, in this order
+#   ./build_android.sh deps       # only the dependencies
+#   ./build_android.sh colmap     # only COLMAP (patched)
+#   ./build_android.sh native     # only libcolmap_android.so / sfm_cli, then the checks
+#   ./build_android.sh check      # only the checks
+#   ./build_android.sh app        # only the AAR and the test app
+#   ./build_android.sh notices    # rewrite THIRD_PARTY_NOTICES.txt from the sources
+#   ./build_android.sh gpu        # the GPU benchmark (experiments/gpu-benchmark)
 #
-# Inputs are pinned in deps.lock (URL + SHA-256) and patches/. Outputs:
-#   out/arm64-v8a/libsfm.so   the single shared library (C + JNI interface)
-#   out/arm64-v8a/sfm_cli     command-line program (same core, for adb shell)
-#   out/arm64-v8a/checks.txt  nm -D exports and ELF LOAD alignment checks
+# Inputs are pinned in deps.lock (URL + SHA-256) and patches/; the version is in VERSION.
+# Outputs:
+#   out/arm64-v8a/libcolmap_android.so   the single shared library (C + JNI interface)
+#   out/arm64-v8a/sfm_cli                command-line program (same library, for adb shell)
+#   out/arm64-v8a/checks.txt             exports, needed libraries, ELF LOAD alignment
+#   out/colmap-android.aar               the library for an app: .so, Kotlin class, notices
+#   out/colmap-android-test.apk          the test app
 #
-# Requirements: Android SDK with NDK 27.3.13750724 (r27d) and CMake 3.31.6
-# (sdkmanager "ndk;27.3.13750724" "cmake;3.31.6"), curl, unzip, tar, git.
+# Requirements: Android SDK with NDK 27.3.13750724 (r27d), CMake 3.31.6, build-tools 35.0.0
+# and platform 35; JDK 17; curl, unzip, tar, git. Built and tested on macOS only.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
+VERSION="$(cat "$ROOT/VERSION")"
+LIB=libcolmap_android.so
 SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 NDK="${ANDROID_NDK_HOME:-$SDK/ndk/27.3.13750724}"
 CMAKE_DIR="${CMAKE_DIR:-$SDK/cmake/3.31.6/bin}"
@@ -29,9 +39,12 @@ OUT="$ROOT/out/arm64-v8a"
 JOBS="${JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc)}"
 API=26
 ABI=arm64-v8a
+AAR="$ROOT/out/colmap-android.aar"
+APK="$ROOT/out/colmap-android-test.apk"
 
 [ -f "$NDK/source.properties" ] || { echo "NDK not found at $NDK"; exit 1; }
 grep -q "Pkg.Revision = 27.3.13750724" "$NDK/source.properties" || { echo "need NDK r27d (27.3.13750724)"; exit 1; }
+TC="$NDK/toolchains/llvm/prebuilt/$(ls "$NDK/toolchains/llvm/prebuilt" | head -1)/bin"
 "$CMAKE" --version | head -1 | grep -q "3.31.6" || { echo "need CMake 3.31.6 at $CMAKE_DIR"; exit 1; }
 
 # Flags shared by every component: hidden symbols, section GC, 16 KB pages.
@@ -195,7 +208,7 @@ build_colmap() {
     -DFAISS_ENABLE_C_API=OFF -DFAISS_ENABLE_EXTRAS=OFF
 }
 
-build_shaders() { # libsfm's SIFT scale-space shaders -> SPIR-V as C arrays (glslc from the NDK)
+build_shaders() { # The library's SIFT scale-space shaders -> SPIR-V as C arrays (glslc from the NDK)
   local glslc="$NDK/shader-tools/$(ls "$NDK/shader-tools" | head -1)/glslc" s
   SIFT_SPV="$BLD/sift_spv"
   mkdir -p "$SIFT_SPV"
@@ -208,13 +221,13 @@ build_shaders() { # libsfm's SIFT scale-space shaders -> SPIR-V as C arrays (gls
 build_native() {
   build_shaders
   rm -f "$BLD/native/.installed"
-  cmake_build native "$ROOT/native" -DSFM_OUT_DIR="$OUT" -DSFM_PREFIX="$PREFIX" \
+  cmake_build native "$ROOT/native" -DSFM_VERSION="$VERSION" -DSFM_OUT_DIR="$OUT" -DSFM_PREFIX="$PREFIX" \
     -DSFM_SPV_DIR="$SIFT_SPV" -DCOLMAP_SRC="$SRC/colmap"
 }
 
 check_align() { # every PT_LOAD of $1 must be aligned to >= 16 KB
   local a n=0
-  for a in $("$NDK/toolchains/llvm/prebuilt/darwin-x86_64/bin/llvm-readelf" -lW "$1" | awk '$1=="LOAD"{print $NF}'); do
+  for a in $("$TC/llvm-readelf" -lW "$1" | awk '$1=="LOAD"{print $NF}'); do
     n=$((n+1))
     [ $((a)) -ge 16384 ] || return 1
   done
@@ -223,24 +236,26 @@ check_align() { # every PT_LOAD of $1 must be aligned to >= 16 KB
 
 check_outputs() {
   log "checks"
-  local TC="$NDK/toolchains/llvm/prebuilt/darwin-x86_64/bin"
   {
-    echo "# nm -D --defined-only libsfm.so"
-    "$TC/llvm-nm" -D --defined-only "$OUT/libsfm.so"
+    echo "# nm -D --defined-only $LIB"
+    "$TC/llvm-nm" -D --defined-only "$OUT/$LIB"
     echo
     echo "# needed libraries"
-    "$TC/llvm-readelf" -d "$OUT/libsfm.so" | grep NEEDED
+    "$TC/llvm-readelf" -d "$OUT/$LIB" | grep NEEDED
     echo
     echo "# LOAD segments (Align must be 0x4000 or larger)"
-    "$TC/llvm-readelf" -lW "$OUT/libsfm.so" | grep -E "^\s+LOAD"
+    "$TC/llvm-readelf" -lW "$OUT/$LIB" | grep -E "^\s+LOAD"
   } > "$OUT/checks.txt"
   cat "$OUT/checks.txt"
   local bad
-  bad=$("$TC/llvm-nm" -D --defined-only "$OUT/libsfm.so" | awk '{print $3}' | grep -v -E '^(sfm_|Java_|JNI_OnLoad$)' || true)
+  bad=$("$TC/llvm-nm" -D --defined-only "$OUT/$LIB" | awk '{print $3}' | grep -v -E '^(sfm_|Java_|JNI_OnLoad$)' || true)
   [ -z "$bad" ] || { echo "FAIL: unexpected exported symbols:"; echo "$bad" | head; exit 1; }
-  check_align "$OUT/libsfm.so" || { echo "FAIL: LOAD segment alignment below 16 KB"; exit 1; }
+  "$TC/llvm-readelf" -d "$OUT/$LIB" | grep SONAME | grep -q "\[$LIB\]" || { echo "FAIL: SONAME is not $LIB"; exit 1; }
+  "$TC/llvm-nm" -D --undefined-only "$OUT/$LIB" | grep -q " _Z" \
+    && { echo "FAIL: takes C++ symbols from another library"; exit 1; }
+  check_align "$OUT/$LIB" || { echo "FAIL: LOAD segment alignment below 16 KB"; exit 1; }
   check_align "$OUT/sfm_cli" || { echo "FAIL: sfm_cli LOAD alignment below 16 KB"; exit 1; }
-  "$TC/llvm-readelf" -d "$OUT/libsfm.so" | grep NEEDED | grep -q -E "c\+\+_shared|opencv" \
+  "$TC/llvm-readelf" -d "$OUT/$LIB" | grep NEEDED | grep -q -E "c\+\+_shared|opencv" \
     && { echo "FAIL: depends on libc++_shared or OpenCV"; exit 1; }
   echo "checks passed: only sfm_*/Java_*/JNI_OnLoad exported, 16 KB LOAD alignment, no libc++_shared"
 }
@@ -250,48 +265,90 @@ build_gpu() { # GPU exploration: Vulkan compute benchmark (separate binary)
   log "gpu benchmark"
   local glslc="$NDK/shader-tools/$(ls "$NDK/shader-tools" | head -1)/glslc" spv="$BLD/gpu_spv"
   mkdir -p "$spv"
-  "$glslc" --target-env=vulkan1.1 -O -mfmt=c "$ROOT/gpu/shaders/match.comp" -o "$spv/match.inc"
-  "$glslc" --target-env=vulkan1.1 -O -DFP16 -mfmt=c "$ROOT/gpu/shaders/match.comp" -o "$spv/match_fp16.inc"
-  "$glslc" --target-env=vulkan1.1 -O -mfmt=c "$ROOT/gpu/shaders/blur.comp" -o "$spv/blur.inc"
-  "$glslc" --target-env=vulkan1.1 -O -mfmt=c "$ROOT/gpu/shaders/dog.comp" -o "$spv/dog.inc"
+  "$glslc" --target-env=vulkan1.1 -O -mfmt=c "$ROOT/experiments/gpu-benchmark/shaders/match.comp" -o "$spv/match.inc"
+  "$glslc" --target-env=vulkan1.1 -O -DFP16 -mfmt=c "$ROOT/experiments/gpu-benchmark/shaders/match.comp" -o "$spv/match_fp16.inc"
+  "$glslc" --target-env=vulkan1.1 -O -mfmt=c "$ROOT/experiments/gpu-benchmark/shaders/blur.comp" -o "$spv/blur.inc"
+  "$glslc" --target-env=vulkan1.1 -O -mfmt=c "$ROOT/experiments/gpu-benchmark/shaders/dog.comp" -o "$spv/dog.inc"
   build_shaders
-  "$CMAKE" -S "$ROOT/gpu" -B "$BLD/gpu" "${TOOLCHAIN_ARGS[@]}" -DSFM_PREFIX="$PREFIX" -DSIFT_SPV_DIR="$SIFT_SPV" \
+  "$CMAKE" -S "$ROOT/experiments/gpu-benchmark" -B "$BLD/gpu" "${TOOLCHAIN_ARGS[@]}" -DSFM_PREFIX="$PREFIX" -DSIFT_SPV_DIR="$SIFT_SPV" \
     -DCOLMAP_SRC="$SRC/colmap" -DFAISS_SRC="$SRC/faiss-1.14.1" -DSPV_DIR="$spv" > "$BLD/gpu.cfg.log"
   "$CMAKE" --build "$BLD/gpu" -j "$JOBS"
-  "$NDK/toolchains/llvm/prebuilt/$(ls "$NDK/toolchains/llvm/prebuilt" | head -1)/bin/llvm-strip" \
+  "$TC/llvm-strip" \
     -o "$ROOT/out/arm64-v8a/vk_bench" "$BLD/gpu/vk_bench"
 }
 
-build_app() { # test app: Gradle 8.9, AGP 8.7.3, Kotlin 2.1.0, JDK 17
-  log "test app"
-  local z jh apk
+write_notices() { # full licence texts of everything linked into the library (see LICENSES.md)
+  local f="$ROOT/THIRD_PARTY_NOTICES.txt"
+  notice() { # notice <title> <file>...
+    local title=$1 x; shift
+    printf '\n%s\n%s\n%s\n\n' "$(printf '=%.0s' {1..80})" "$title" "$(printf '=%.0s' {1..80})"
+    for x in "$@"; do tr -d '\r' < "$x"; echo; done
+  }
+  {
+    echo "colmap-android: licences of the third-party code in $LIB"
+    echo
+    echo "COLMAP is patched (patches/colmap-4.2.1-android.patch); the rest is unmodified."
+    echo "Eigen is used under the MPL 2.0; its source: https://gitlab.com/libeigen/eigen (3.4.0)."
+    echo "This software is based in part on the work of the Independent JPEG Group."
+    echo "SQLite is in the public domain."
+    notice "COLMAP 4.2.1" "$SRC/colmap/COPYING.txt"
+    notice "VLFeat (in COLMAP)" "$SRC/colmap/src/thirdparty/VLFeat/LICENSE"
+    notice "PoseLib" "$SRC"/PoseLib-*/LICENSE
+    notice "faiss 1.14.1" "$SRC/faiss-1.14.1/LICENSE"
+    notice "Ceres Solver 2.2.0" "$SRC/ceres-solver-2.2.0/LICENSE"
+    notice "Eigen 3.4.0" "$SRC/eigen-3.4.0/COPYING.README" "$SRC/eigen-3.4.0/COPYING.MPL2" \
+      "$SRC/eigen-3.4.0/COPYING.BSD" "$SRC/eigen-3.4.0/COPYING.MINPACK"
+    notice "glog 0.7.1" "$SRC/glog-0.7.1/COPYING"
+    notice "Boost 1.88.0" "$SRC/boost-1.88.0/LICENSE_1_0.txt"
+    notice "OpenBLAS 0.3.29, with LAPACK and LAPACKE" "$SRC/OpenBLAS-0.3.29/LICENSE" \
+      "$SRC/OpenBLAS-0.3.29/lapack-netlib/LICENSE" "$SRC/OpenBLAS-0.3.29/lapack-netlib/LAPACKE/LICENSE"
+    notice "libjpeg-turbo 3.1.0" "$SRC/libjpeg-turbo-3.1.0/LICENSE.md" "$SRC/libjpeg-turbo-3.1.0/README.ijg"
+    notice "LLVM: libc++, libc++abi, libunwind, OpenMP, compiler-rt (NDK r27d)" "$TC/../NOTICE"
+  } > "$f.part"
+  mv "$f.part" "$f"
+}
+
+build_app() { # AAR and test app: Gradle 8.9, AGP 8.7.3, Kotlin 2.1.0, JDK 17
+  log "AAR and test app"
+  local z jh want f dir="$ROOT/android" main="$ROOT/android/colmap/src/main"
   z=$(fetch gradle)
   [ -x "$WORK/gradle-8.9/bin/gradle" ] || unzip -q -o "$z" -d "$WORK"
   jh="${JAVA_HOME_17:-$(/usr/libexec/java_home -v 17 2>/dev/null || true)}"
   [ -n "$jh" ] || { echo "need a JDK 17 (set JAVA_HOME_17)"; exit 1; }
-  mkdir -p "$ROOT/app-test/app/src/main/jniLibs/$ABI"
-  cp "$OUT/libsfm.so" "$ROOT/app-test/app/src/main/jniLibs/$ABI/libsfm.so"
-  echo "sdk.dir=$SDK" > "$ROOT/app-test/local.properties"
-  JAVA_HOME="$jh" "$WORK/gradle-8.9/bin/gradle" --no-daemon -q -p "$ROOT/app-test" assembleRelease
-  apk="$ROOT/out/sfm-test.apk"
-  cp "$ROOT/app-test/app/build/outputs/apk/release/app-release.apk" "$apk"
-  # libsfm.so must be stored uncompressed, 16 KB aligned and byte-identical
-  "$SDK/build-tools/35.0.0/zipalign" -c -P 16 -v 4 "$apk" | grep "lib/$ABI/libsfm.so" | grep -q "OK" \
-    || { echo "FAIL: libsfm.so not 16 KB aligned/uncompressed in APK"; exit 1; }
-  [ "$(unzip -p "$apk" "lib/$ABI/libsfm.so" | shasum -a 256 | cut -c1-64)" = \
-    "$(shasum -a 256 "$OUT/libsfm.so" | cut -c1-64)" ] || { echo "FAIL: libsfm.so in APK differs"; exit 1; }
-  unzip -l "$apk" | grep -E "lib/" 
-  echo "app checks passed: $apk"
+  mkdir -p "$main/jniLibs/$ABI" "$main/assets/colmap-android"
+  cp "$OUT/$LIB" "$main/jniLibs/$ABI/$LIB"
+  cp "$ROOT/THIRD_PARTY_NOTICES.txt" "$main/assets/colmap-android/"
+  echo "sdk.dir=$SDK" > "$dir/local.properties"
+  JAVA_HOME="$jh" "$WORK/gradle-8.9/bin/gradle" --no-daemon -q -p "$dir" \
+    :colmap:assembleRelease :test-app:assembleRelease
+  cp "$dir/colmap/build/outputs/aar/colmap-release.aar" "$AAR"
+  cp "$dir/test-app/build/outputs/apk/release/test-app-release.apk" "$APK"
+  # The library must be byte-identical in both, the only native code, and in the APK
+  # stored uncompressed and 16 KB aligned.
+  want=$(shasum -a 256 "$OUT/$LIB" | cut -c1-64)
+  [ "$(unzip -p "$AAR" "jni/$ABI/$LIB" | shasum -a 256 | cut -c1-64)" = "$want" ] \
+    || { echo "FAIL: $LIB in the AAR differs"; exit 1; }
+  [ "$(unzip -p "$APK" "lib/$ABI/$LIB" | shasum -a 256 | cut -c1-64)" = "$want" ] \
+    || { echo "FAIL: $LIB in the APK differs"; exit 1; }
+  for f in "$AAR" "$APK"; do
+    [ "$(unzip -Z1 "$f" | grep -c '\.so$')" = 1 ] || { echo "FAIL: other native libraries in $f"; exit 1; }
+    unzip -Z1 "$f" | grep -q '^assets/colmap-android/THIRD_PARTY_NOTICES.txt$' \
+      || { echo "FAIL: no licence notices in $f"; exit 1; }
+  done
+  "$SDK/build-tools/35.0.0/zipalign" -c -P 16 -v 4 "$APK" | grep "lib/$ABI/$LIB" | grep -q "OK" \
+    || { echo "FAIL: $LIB not 16 KB aligned/uncompressed in the APK"; exit 1; }
+  echo "AAR and app checks passed: $AAR, $APK"
 }
 
 mkdir -p "$OUT"
 case "${1:-all}" in
-  all) build_deps; build_colmap; build_native; check_outputs; build_app ;;
+  all) build_deps; build_colmap; build_native; check_outputs; write_notices; build_app ;;
   deps) build_deps ;;
   colmap) build_colmap ;;
   native) build_native; check_outputs ;;
   check) check_outputs ;;
   app) build_app ;;
+  notices) write_notices ;;
   gpu) build_gpu ;;
-  *) echo "usage: $0 [all|deps|colmap|native|check|app|gpu]"; exit 2 ;;
+  *) echo "usage: $0 [all|deps|colmap|native|check|app|notices|gpu]"; exit 2 ;;
 esac
