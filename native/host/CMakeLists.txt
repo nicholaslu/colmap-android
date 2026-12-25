@@ -1,15 +1,15 @@
-# Desktop (macOS/Linux) build of the same driver against a desktop COLMAP
-# 4.2.1 install, used as the desktop reference in Stage 3.
+# Desktop (macOS) build of the same library and command-line program, for tests.
+# Built by ../../tools/build_host.sh against the same pinned and patched sources
+# as the Android library.
 cmake_minimum_required(VERSION 3.22)
 project(sfm_host C CXX)
 set(CMAKE_CXX_STANDARD 17)
-find_package(colmap REQUIRED)
+find_package(COLMAP REQUIRED)
 file(STRINGS ../../VERSION SFM_VERSION LIMIT_COUNT 1)
-add_library(sfm SHARED ../src/sfm_core.cc)
-set_target_properties(sfm PROPERTIES OUTPUT_NAME colmap_android)
-target_include_directories(sfm PRIVATE ../include)
+add_library(sfm STATIC ../src/sfm_core.cc vk_sift_host.cc)
+target_include_directories(sfm PUBLIC ../include)
 target_compile_definitions(sfm PRIVATE SFM_VERSION="${SFM_VERSION}-host")
-target_link_libraries(sfm PRIVATE colmap::colmap)
+target_link_libraries(sfm PUBLIC colmap::colmap)
 add_executable(sfm_cli ../src/sfm_cli.c)
-target_include_directories(sfm_cli PRIVATE ../include)
 target_link_libraries(sfm_cli PRIVATE sfm)
+set_target_properties(sfm_cli PROPERTIES LINKER_LANGUAGE CXX)

@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.3.0
+
+- New `mapper=given_poses`: refines the poses in `priors` instead of searching for poses. `report.json`
+  tells whether the matches support the result (`given_poses`), see `docs/integration.md`.
+- An unusable pose (not a number, zero quaternion) in `priors` is an error now, for every mapper.
+- `tools/build_host.sh` builds the same patched sources for macOS, for tests, and
+  `tests/test_given_poses.py` tests the new mapper with it.
+
+Checked on 2026-12-26 on a Mac; **this version has not been run on a phone**. On six rendered sets of 50
+images, starting from exact poses, the median error after refinement was 0.29 to 0.40 mm and 0.012° to
+0.017°. With 30 % of the images moved by 1.1 m independently, all six sets were as good, or nearly (0.44 mm).
+With 30 % moved together, one of the six was badly wrong and another partly; `doubtful_images` was not empty
+in both. Shuffled poses gave `looks_wrong` every time. The other two mappers give the same poses as 0.2.0
+(compared in one thread; with more, each run differs a little, as before).
+
+| File | SHA-256 |
+|---|---|
+| `libcolmap_android.so` | `050fee9585e3224a41e70041594a43e03bfa1da126f433c09f9841f10d9ebb83` |
+| `sfm_cli` | `07dd5df262185f4e5ee358e801994aae50928990a2ceee4c8c658244f80a7247` |
+| `colmap-android.aar` | `db78afe65a75bb154201307214884d2b76d3e1bb5c7c288f0a5036e9b3301f6e` |
+
 ## 0.2.0
 
 - Renamed the project from `sfm-android` to `colmap-android`, and the library from `libsfm.so` to

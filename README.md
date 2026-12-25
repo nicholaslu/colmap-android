@@ -32,7 +32,8 @@ SfmNative.destroy(job)
 example and what to watch for (memory, its own process, cancelling, licences).
 
 **Input:** a folder of JPEGs from one camera, named `<time stamp in ns>.jpg`, and the camera's
-intrinsics (OpenCV model). Approximate poses are optional; they only help to pick image pairs.
+intrinsics (OpenCV model). Approximate poses are optional: they help to pick image pairs, or are
+refined directly with `mapper=given_poses`.
 
 **Output**, in the folder you choose:
 
@@ -71,7 +72,14 @@ python3 tests/test_tools.py
 tests/phone_test.sh
 ```
 
-The first needs only numpy. The second runs the library on a phone over `adb` without installing
+The first needs only numpy. To test `mapper=given_poses` on the computer, with a dataset folder that has
+`images/`, `intrinsics.json` and exact poses in `gt_images.txt`:
+
+```bash
+tools/build_host.sh && python3 tests/test_given_poses.py <dataset>
+```
+
+The phone test runs the library on a phone over `adb` without installing
 anything; give it a dataset folder to test a full reconstruction too.
 
 ## Layout

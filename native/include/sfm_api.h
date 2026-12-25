@@ -21,9 +21,15 @@
  *                               internally. colmap: centre of first pixel = 0.5
  *   work_dir (output_dir/work)  scratch space for the feature database
  *   priors ()                   COLMAP images.txt with approximate poses; used
- *                               only to choose loop-closing image pairs
- *   mapper (incremental)        incremental | global
- *   overlap (10)                match each image with its next N images
+ *                               to choose loop-closing image pairs, and as the
+ *                               start with mapper=given_poses
+ *   mapper (incremental)        incremental | global | given_poses
+ *                               given_poses: start from the poses in priors (a
+ *                               degree or a few percent of the scene off is
+ *                               fine) instead of searching for them; most images
+ *                               need a pose
+ *   overlap (10)                match each image with its next N images;
+ *                               given_poses: all images with each other
  *   loop_stride (10)            every Nth image gets loop-closing pairs
  *   loop_max (3)                at most this many loop pairs per such image
  *   loop_radius (0)             prior-based loop pairs: max centre distance in
@@ -99,6 +105,20 @@ SFM_API int sfm_run(sfm_job* job, const char* options_text,
                     sfm_progress_fn progress, void* user);
 SFM_API void sfm_cancel(sfm_job* job);
 SFM_API const char* sfm_last_error(sfm_job* job);
+/* report.json "given_poses" (only with that mapper):
+ *   looks_wrong        true if the poses explain too few of the matches, which
+ *                      were found without them, or most start poses were unusable:
+ *                      do not use the result. false is no proof: also look at
+ *   doubtful_images    images that disagree with their neighbours, are not tied to
+ *                      the main part of the scene, or have too few matches to tell
+ *   strong_pairs_pct   % of matches the poses explain (4 px), over the strongest
+ *                      image pairs; strong_pairs_pct_start: before refinement
+ *   placed_anew        images whose start pose was missing or did not fit, placed
+ *                      from the other images
+ *   not_refined        images that could not be placed: still at the start pose
+ *   start_poses        number of images with a start pose
+ * reprojection_error_px says nothing here: with wrong poses only the few points
+ * that happen to fit remain. */
 /* report.json "peak_rss_mb" is the peak resident memory of this job's run,
  * even when the process ran earlier jobs; "peak_rss_method" says how it was
  * measured: "vmhwm_reset_per_job" (kernel peak, reset at the start of the job)

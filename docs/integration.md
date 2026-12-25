@@ -76,6 +76,28 @@ does all of this and is a good starting point.
 If memory or time is short, `first_octave=0` took 2.9 min and 0.64 GB for 300 images, with about
 twice the error (0.037°, 1.83 mm).
 
+## Start from poses you already have
+
+If another method gives rough poses quickly, `mapper=given_poses` refines them instead of searching for
+the poses. It triangulates points, then adjusts points and poses in several rounds, from coarse to fine.
+
+```
+mapper=given_poses
+priors=/path/to/rough/images.txt
+```
+
+- `priors` is a COLMAP `images.txt` (world-to-camera, OpenCV axes) with the same file names as in
+  `image_dir`. The scale is free; the result keeps about the scale and frame of the start.
+- The poses may come from undistorted images: they are the same for the original ones, as long as the
+  undistortion did not rotate the view. `image_dir` gets the originals, with their intrinsics.
+- By default every image is matched with every other, which suits up to about 100 images. For more, set
+  `overlap`; on repetitive scenes that cost accuracy in our tests.
+- Images without a pose, or with one that does not fit, are placed from the others.
+
+**Look at `given_poses` in `report.json` before using the poses.** If `looks_wrong` is true, don't use them.
+`doubtful_images` lists single images that disagree with their neighbours, or have too few matches to
+tell. The reprojection error can be excellent with completely wrong start poses.
+
 ## Check the result
 
 Good numbers in `report.json` don't prove that the poses are right. With few, widely spaced

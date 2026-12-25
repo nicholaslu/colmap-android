@@ -9,6 +9,7 @@
 #   ./build_android.sh app        # only the AAR and the test app
 #   ./build_android.sh notices    # rewrite THIRD_PARTY_NOTICES.txt from the sources
 #   ./build_android.sh gpu        # the GPU benchmark (experiments/gpu-benchmark)
+#   GRADLE_ARGS=--offline ./build_android.sh app   # without looking for updates online
 #
 # Inputs are pinned in deps.lock (URL + SHA-256) and patches/; the version is in VERSION.
 # Outputs:
@@ -319,7 +320,7 @@ build_app() { # AAR and test app: Gradle 8.9, AGP 8.7.3, Kotlin 2.1.0, JDK 17
   cp "$OUT/$LIB" "$main/jniLibs/$ABI/$LIB"
   cp "$ROOT/THIRD_PARTY_NOTICES.txt" "$main/assets/colmap-android/"
   echo "sdk.dir=$SDK" > "$dir/local.properties"
-  JAVA_HOME="$jh" "$WORK/gradle-8.9/bin/gradle" --no-daemon -q -p "$dir" \
+  JAVA_HOME="$jh" "$WORK/gradle-8.9/bin/gradle" ${GRADLE_ARGS:-} --no-daemon -q -p "$dir" \
     :colmap:assembleRelease :test-app:assembleRelease
   cp "$dir/colmap/build/outputs/aar/colmap-release.aar" "$AAR"
   cp "$dir/test-app/build/outputs/apk/release/test-app-release.apk" "$APK"
