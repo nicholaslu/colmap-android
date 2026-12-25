@@ -98,6 +98,10 @@ priors=/path/to/rough/images.txt
 `doubtful_images` lists single images that disagree with their neighbours, or have too few matches to
 tell. The reprojection error can be excellent with completely wrong start poses.
 
+The check is not perfect. In 60 tests with deliberately wrong starts, 3 results had 1 to 4 images more than
+10 cm off and nothing in `doubtful_images`. In all three, at least a quarter of the images were in
+`placed_anew`, so treat more than a fifth there as a reason for doubt too.
+
 ## Check the result
 
 Good numbers in `report.json` don't prove that the poses are right. With few, widely spaced

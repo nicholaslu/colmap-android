@@ -11,8 +11,8 @@
 Checked on 2026-12-26 on a Mac; **this version has not been run on a phone**. On six rendered sets of 50
 images, starting from exact poses, the median error after refinement was 0.29 to 0.40 mm and 0.012° to
 0.017°. With 30 % of the images moved by 1.1 m independently, all six sets were as good, or nearly (0.44 mm).
-With 30 % moved together, one of the six was badly wrong and another partly; `doubtful_images` was not empty
-in both. Shuffled poses gave `looks_wrong` every time. The other two mappers give the same poses as 0.2.0
+With 30 % moved together, two of the six were wrong (medians 107 and 169 mm), and `doubtful_images` named
+images in both. Shuffled poses gave `looks_wrong` every time. The other two mappers give the same poses as 0.2.0
 (compared in one thread; with more, each run differs a little, as before).
 
 | File | SHA-256 |
