@@ -751,9 +751,19 @@ struct GivenPosesResult {
       if (pct < 50) names.insert(name);
     return names;
   }
-  bool BetterThan(const GivenPosesResult& o) const {
-    const size_t a = Doubtful().size(), b = o.Doubtful().size();
-    return a != b ? a < b : after.strong_pairs_pct > o.after.strong_pairs_pct;
+  // For an attempt that left images out, against the first, which used every start pose. Images that few
+  // others see are doubtful either way; without their start pose they only get worse. So at least half
+  // of the images left out must be in order now.
+  bool BetterThan(const GivenPosesResult& first) const {
+    const std::set<std::string> doubtful = Doubtful();
+    std::set<std::string> left_out = replaced;
+    left_out.insert(kept.begin(), kept.end());
+    const size_t repaired = std::count_if(left_out.begin(), left_out.end(),
+                                          [&](const std::string& name) { return !doubtful.count(name); });
+    const size_t before = first.Doubtful().size();
+    return 2 * repaired >= left_out.size() &&
+           (doubtful.size() != before ? doubtful.size() < before
+                                      : after.strong_pairs_pct > first.after.strong_pairs_pct);
   }
   // A sign for the app, not a proof; thresholds from tests with right and wrong start poses.
   bool LooksWrong() const {

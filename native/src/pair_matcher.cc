@@ -84,6 +84,9 @@ PairMatcherStats MatchPairs(colmap::Database* db, const std::vector<std::pair<st
   const colmap::SiftMatchingOptions sift;
   colmap::TwoViewGeometryOptions geometry;
   geometry.ransac_options.random_seed = options.seed;
+  // COLMAP's 10000 rounds go mostly to pairs that show different places. In tests 5000 lost no accuracy,
+  // 3000 left an image 12 cm off once in five runs of a flight with little overlap.
+  geometry.ransac_options.max_num_trials = 5000;
   const size_t min_inliers = geometry.min_num_inliers;
 
   std::vector<PairResult> results(pairs.size());
