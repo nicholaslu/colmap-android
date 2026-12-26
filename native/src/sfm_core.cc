@@ -2,6 +2,7 @@
 // libcolmap_android.so. Nothing in here may let an exception escape an extern "C"
 // function.
 
+#include "pair_matcher.h"
 #include "sfm_api.h"
 #include "vk_sift.h"
 
@@ -229,6 +230,7 @@ struct Options {
   int overlap = 10, loop_stride = 10, loop_max = 3;
   double loop_radius = 0;
   int threads = 0, extract_threads = 4, max_features = 8192, first_octave = -1;
+  int match_features = 6000;  // given_poses: match only this many features per image, the largest
   int seed = 1;
   bool write_model = false;
   bool gpu = false;  // Vulkan for SIFT's scale space, CPU fallback
@@ -290,6 +292,7 @@ Options ToOptions(const std::map<std::string, std::string>& kv) {
   o.extract_threads = opt_int("extract_threads", o.extract_threads);
   o.max_features = opt_int("max_features", o.max_features);
   o.first_octave = opt_int("first_octave", o.first_octave);
+  o.match_features = opt_int("match_features", o.match_features);
   o.seed = opt_int("seed", o.seed);
   o.write_model = opt_int("write_model", 0) != 0;
   o.gpu = opt_int("gpu", 0) != 0;
@@ -302,7 +305,7 @@ Options ToOptions(const std::map<std::string, std::string>& kv) {
   if (kv.count("ba_global_ratio")) o.ba_global_ratio = std::stod(kv.at("ba_global_ratio"));
   o.ba_local_refinements = opt_int("ba_local_refinements", o.ba_local_refinements);
   if (o.overlap < 1 || o.loop_stride < 1 || o.loop_max < 0 ||
-      o.extract_threads < 1 || o.max_features < 100 ||
+      o.extract_threads < 1 || o.max_features < 100 || o.match_features < 100 ||
       !(o.ba_global_ratio > 1.0 && o.ba_global_ratio <= 4.0) ||
       o.ba_local_refinements < 1 || o.ba_local_refinements > 10)
     throw std::invalid_argument("option out of range");
@@ -735,12 +738,15 @@ struct GivenPosesResult {
   std::set<std::string> replaced;  // start pose missing or not used: placed from the other images
   std::set<std::string> kept;      // could not be placed: still at the start pose, not refined
   std::set<std::string> detached;  // see Detached()
+  std::set<std::string> from_start;     // distance to the only neighbour taken from the start, see Distances()
+  std::set<std::string> no_distance;    // the same, but the start did not fit
 
   // Images whose pose disagrees with most matches of their strongest pairs, is not tied to the
-  // main part, or was never refined.
+  // main part, was never refined, or is at an unknown distance.
   std::set<std::string> Doubtful() const {
     std::set<std::string> names = kept;
     names.insert(detached.begin(), detached.end());
+    names.insert(no_distance.begin(), no_distance.end());
     for (const auto& [name, pct] : after.images)
       if (pct < 50) names.insert(name);
     return names;
@@ -820,9 +826,10 @@ class PoseRefiner {
         for (const double px : {6.0, 4.0, 4.0}) Round(px, r++, 8);
     }
     if (stop_()) return;
+    rec_->Load(*cache_);  // brings back the images without a pose
+    Distances();
     rec_->UpdatePoint3DErrors();
     out_->detached = Detached(*rec_);
-    rec_->Load(*cache_);  // brings back the images without a pose
     for (const auto& [name, pose] : poses_) {
       if (rec_->Image(ids_.at(name)).HasPose()) continue;
       SetPose(name, pose);
@@ -830,6 +837,90 @@ class PoseRefiner {
       out_->replaced.erase(name);
     }
     out_->after = CheckPoses(*rec_, *cache_, 4.0);
+  }
+
+  // An image that shares its points with only one other image has no measured distance to it: moving the
+  // image and these points along the line between the two changes no reprojection error. A few wrong
+  // matches with other images would decide, so they are removed and the distance of the start is used.
+  void Distances() {
+    constexpr size_t kMinPoints = 15;  // as in Detached()
+    out_->from_start.clear();
+    out_->no_distance.clear();
+    const auto center = [](const colmap::Rigid3d& pose) {
+      return Eigen::Vector3d(-(pose.rotation().inverse() * pose.translation()));
+    };
+    // How much larger than the start the result is.
+    std::vector<double> ratios;
+    for (const auto& [n1, p1] : poses_)
+      for (const auto& [n2, p2] : poses_) {
+        const colmap::Image& a = rec_->Image(ids_.at(n1));
+        const colmap::Image& b = rec_->Image(ids_.at(n2));
+        if (n1 >= n2 || !a.HasPose() || !b.HasPose()) continue;
+        const double d = (center(p1) - center(p2)).norm();
+        if (d > 0) ratios.push_back((a.ProjectionCenter() - b.ProjectionCenter()).norm() / d);
+      }
+    if (ratios.empty()) return;
+    std::nth_element(ratios.begin(), ratios.begin() + ratios.size() / 2, ratios.end());
+    const double scale = ratios[ratios.size() / 2];
+
+    for (const auto& entry : ids_) {
+      const std::string& name = entry.first;
+      const colmap::image_t id = entry.second;
+      colmap::Image& image = rec_->Image(id);
+      if (!image.HasPose()) continue;
+      std::map<colmap::image_t, size_t> shared;
+      const auto others = [&](colmap::point3D_t point) {
+        std::set<colmap::image_t> seen;
+        for (const auto& el : rec_->Point3D(point).track.Elements())
+          if (el.image_id != id) seen.insert(el.image_id);
+        return seen;
+      };
+      for (const auto& p : image.Points2D())
+        if (p.HasPoint3D())
+          for (const colmap::image_t other : others(p.point3D_id)) ++shared[other];
+      if (shared.empty()) continue;
+      const colmap::image_t neighbour = std::max_element(shared.begin(), shared.end(), [](const auto& x, const auto& y) {
+        return x.second < y.second;
+      })->first;
+      std::vector<colmap::point2D_t> elsewhere;
+      std::set<colmap::point3D_t> own;
+      for (colmap::point2D_t i = 0; i < image.NumPoints2D(); ++i) {
+        if (!image.Point2D(i).HasPoint3D()) continue;
+        const colmap::point3D_t point = image.Point2D(i).point3D_id;
+        if (others(point) == std::set<colmap::image_t>{neighbour}) own.insert(point);
+        else elsewhere.push_back(i);
+      }
+      if (own.size() < kMinPoints || elsewhere.size() >= kMinPoints) continue;
+
+      const colmap::Image& other = rec_->Image(neighbour);
+      const Eigen::Vector3d origin = other.ProjectionCenter();
+      const Eigen::Vector3d line = image.ProjectionCenter() - origin;
+      const auto a = poses_.find(name), b = poses_.find(other.Name());
+      // The start can only be used if it puts the image in about the same direction.
+      double factor = 0;
+      if (a != poses_.end() && b != poses_.end() && !out_->replaced.count(name) && !out_->replaced.count(other.Name())) {
+        const Eigen::Vector3d before = b->second.rotation() * (center(a->second) - center(b->second));
+        const Eigen::Vector3d now = other.CamFromWorld().rotation() * line;
+        if (before.dot(now) > std::cos(20.0 * M_PI / 180.0) * before.norm() * now.norm())
+          factor = scale * before.norm() / now.norm();
+      }
+      LOG(INFO) << "[sfm] given poses: " << name << " is tied only to " << other.Name() << " (" << own.size()
+                << " points, " << elsewhere.size() << " with others), distance times " << factor;
+      if (!(factor > 0)) {
+        out_->no_distance.insert(name);
+        continue;
+      }
+      for (const colmap::point2D_t i : elsewhere)
+        if (image.Point2D(i).HasPoint3D()) rec_->DeleteObservation(id, i);
+      for (const colmap::point3D_t point : own) {
+        Eigen::Vector3d& xyz = rec_->Point3D(point).xyz;
+        xyz = origin + factor * (xyz - origin);
+      }
+      const Eigen::Quaterniond rotation = image.CamFromWorld().rotation();
+      image.FramePtr()->SetCamFromWorld(image.CameraId(),
+                                        colmap::Rigid3d(rotation, -(rotation * (origin + factor * line))));
+      out_->from_start.insert(name);
+    }
   }
 
   void SetPose(const std::string& name, const colmap::Rigid3d& pose) {
@@ -1047,7 +1138,24 @@ int RunJob(sfm_job* job, const char* options_text, sfm_progress_fn cb,
   }
 
   // ---- matching + geometric verification
-  {
+  sfm::PairMatcherStats match_stats;
+  if (o.mapper == "given_poses") {
+    std::vector<std::pair<std::string, std::string>> named;
+    for (const auto& [a, b] : pairs) named.push_back({names[a], names[b]});
+    sfm::PairMatcherOptions matching;
+    matching.max_features = o.match_features;
+    matching.threads = threads;
+    matching.seed = o.seed;
+    prog.Set(SFM_STAGE_MATCHING, 0, "matching");
+    RunPolled([&] {
+      const auto db = colmap::Database::Open(db_path);
+      match_stats = sfm::MatchPairs(db.get(), named, matching, [job] { return job->cancel.load(); }, [&](size_t done) {
+        prog.Set(SFM_STAGE_MATCHING, double(done) / named.size(),
+                 "matched " + std::to_string(done) + " of " + std::to_string(named.size()) + " pairs");
+      });
+    }, &prog, job->cancel, nullptr, cb, user);
+    end_stage("matching");
+  } else {
     colmap::ImportedPairingOptions pairing;
     pairing.match_list_path = pairs_path;
     pairing.block_size = 50;  // finer progress / cancel granularity
@@ -1181,7 +1289,15 @@ int RunJob(sfm_job* job, const char* options_text, sfm_progress_fn cb,
     list("doubtful_images", given.Doubtful());
     list("placed_anew", given.replaced);
     list("not_refined", given.kept);
+    list("distance_from_start", given.from_start);
     rep << "},\n";
+  }
+  if (match_stats.pairs) {
+    rep << "  \"matching\": {\"pairs\": " << match_stats.pairs << ", \"verified\": " << match_stats.verified
+        << ", \"features_per_image\": " << match_stats.features_mean << ", \"instructions\": \""
+        << match_stats.instructions << "\", \"match_thread_seconds\": " << match_stats.match_s
+        << ", \"verify_thread_seconds\": " << match_stats.verify_s
+        << "},\n";
   }
   if (o.gpu) {
     rep << "  \"gpu\": {\"device\": \"" << JsonEscape(gpu_info.device) << "\", \"unavailable\": \""

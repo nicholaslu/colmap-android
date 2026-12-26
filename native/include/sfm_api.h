@@ -37,6 +37,10 @@
  *   threads (0)                 0 = all cores
  *   extract_threads (4)         SIFT threads (memory ~ threads x image size)
  *   max_features (8192)         SIFT features per image
+ *   match_features (6000)       given_poses: match only this many features per
+ *                               image, the largest ones (max_features is not
+ *                               exact: COLMAP keeps whole scale levels, and we
+ *                               have seen images with 50000)
  *   first_octave (-1)           -1 = upsample first octave (COLMAP default)
  *   seed (1)                    random seed
  *   write_model (0)             1 = also write full COLMAP text model
@@ -116,9 +120,18 @@ SFM_API const char* sfm_last_error(sfm_job* job);
  *   placed_anew        images whose start pose was missing or did not fit, placed
  *                      from the other images
  *   not_refined        images that could not be placed: still at the start pose
+ *   distance_from_start  images that share points with only one other image. Matches
+ *                      cannot tell how far the two are apart, so that distance is
+ *                      the start's; doubtful_images has them if the start did not fit
  *   start_poses        number of images with a start pose
  * reprojection_error_px says nothing here: with wrong poses only the few points
  * that happen to fit remain. */
+/* report.json "matching" (only with given_poses):
+ *   pairs, verified    image pairs compared, and those with a common geometry
+ *   features_per_image used on average
+ *   instructions       neon | dotprod | i8mm: what this processor offers; the result is
+ *                      the same, plain neon takes about three times as long
+ *   match_thread_seconds, verify_thread_seconds   sums over the threads */
 /* report.json "peak_rss_mb" is the peak resident memory of this job's run,
  * even when the process ran earlier jobs; "peak_rss_method" says how it was
  * measured: "vmhwm_reset_per_job" (kernel peak, reset at the start of the job)

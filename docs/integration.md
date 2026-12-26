@@ -93,6 +93,10 @@ priors=/path/to/rough/images.txt
 - By default every image is matched with every other, which suits up to about 100 images. For more, set
   `overlap`; on repetitive scenes that cost accuracy in our tests.
 - Images without a pose, or with one that does not fit, are placed from the others.
+- Only the 6,000 largest features of an image are matched. `match_features` changes that. On the four
+  sets we compared, 4,000 and 8,000 were as exact, and 2,500 was less exact.
+- An image that overlaps with only one other keeps its distance to that one from the start, because
+  matches cannot measure it. `distance_from_start` in `report.json` lists such images.
 
 **Look at `given_poses` in `report.json` before using the poses.** If `looks_wrong` is true, don't use them.
 `doubtful_images` lists single images that disagree with their neighbours, or have too few matches to

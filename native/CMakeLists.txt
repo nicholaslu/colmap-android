@@ -50,7 +50,7 @@ if(NOT EXISTS "${SFM_SPV_DIR}/ss_blur_v.inc" OR NOT EXISTS "${COLMAP_SRC}/src/th
 endif()
 
 # The target is "sfm" (as the sfm_* functions); the file it makes is libcolmap_android.so.
-add_library(sfm SHARED src/sfm_core.cc src/sfm_jni.cc src/vk_sift.cc)
+add_library(sfm SHARED src/sfm_core.cc src/pair_matcher.cc src/sift_match.cc src/sfm_jni.cc src/vk_sift.cc)
 target_include_directories(sfm PRIVATE include "${PREFIX}/include" "${SFM_SPV_DIR}"
   "${COLMAP_SRC}/src/thirdparty"
   "${PREFIX}/include/eigen3" ${POSELIB_SRC_DIR})
