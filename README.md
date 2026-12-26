@@ -1,104 +1,103 @@
 # colmap-android
 
-[COLMAP](https://github.com/colmap/colmap) 4.2.1 for Android: a native library that works out the
+Structure from motion on your phone: [COLMAP](https://github.com/colmap/colmap) 4.2.1 as an Android library. It works out the
 camera pose of every image of a video, on the phone itself.
 
-It is one file, `libcolmap_android.so` (arm64-v8a, Android 8.0 or later), with a small C and Kotlin
-interface. It gives **camera poses only**: no dense reconstruction, mesh or viewer. COLMAP is
-patched to build for Android and trimmed to what this needs. This is not an official COLMAP project.
+![Camera path and points of a simulated room, reconstructed on a phone](docs/images/room.png)
 
-| 300 images, 1080p, on a POCO F7 | CPU only | With the phone's GPU |
-|---|---|---|
-| Time | 10.4 min | 6.8 min |
-| Peak memory | 2.36 GB | 2.28 GB |
-| Median error | 0.022°, 0.81 mm | 0.024°, 0.62 mm |
+It is one file, `libcolmap_android.so` (arm64-v8a, Android 8.0 or later), with a small C and Kotlin interface. It gives **camera
+poses only**: no dense reconstruction, mesh or viewer. COLMAP is patched to build for Android and trimmed to what this needs.
+**This is not an official COLMAP project.**
 
-Measured with version 0.1.0 on rendered images of a room ([study](docs/study/RESULTS.md)).
-**Real drone video has not been tested yet**, and it will be harder: motion blur, rolling shutter,
-plain walls.
+## How fast and how exact
+
+| On a POCO F7, 1080p | Time | Peak memory | Median error |
+|---|---|---|---|
+| 300 images | 6.8 min | 2.28 GB | 0.024°, 0.62 mm |
+| 300 images, CPU only | 10.4 min | 2.36 GB | 0.022°, 0.81 mm |
+| 300 images, `first_octave=0` | 2.9 min | 0.64 GB | 0.037°, 1.83 mm |
+
+Measured with version 0.1.0 on rendered images of a room ([study](docs/study/RESULTS.md)). Other phones have different speeds.
+
+**Real video is harder.** On two drone flights over an indoor floor, checked against motion capture on a computer, the positions
+were within about 2 to 3 cm (median) with 240 images. Two things went wrong there:
+
+- **Repeating patterns.** On a floor of equal mats, whole groups of images were placed one mat too far when the images were few
+  and far apart. Nothing in the report shows this.
+- **Broken paths.** One flight came out in two pieces, with 165 of 240 images in the larger one. With rough start poses all
+  240 were placed, though a few of them more than 10 cm off.
+
+## Which way to run it
+
+| You have | Use |
+|---|---|
+| A video, 200 to 300 images | The default |
+| Rough poses of any kind | `priors`: they help to pick image pairs |
+| Good rough poses of 30 to 100 images | `mapper=given_poses`: refines them, without searching for the poses |
+
+Rough poses can come from [loopmap-android](https://github.com/nicholaslu/loopmap-android), a neural network that copes better with
+repeating patterns. Inside an app, both steps together took 1.9 minutes on a POCO F7 and 4.2 minutes on a Pixel 7a, for 60 images at
+1080p. Its licence allows only noncommercial research; this library does not need it.
 
 ## Use it in an app
 
-Add `out/colmap-android.aar` and call `sfm.engine.SfmNative`:
+Add `colmap-android.aar` and call `sfm.engine.SfmNative` on a worker thread:
 
 ```kotlin
 val job = SfmNative.create()
-val code = SfmNative.run(job, options) { stage, fraction, message -> /* progress */ }  // blocks
+val code = SfmNative.run(job, options) { stage, fraction, message -> /* progress */ }  // blocks for minutes
 if (code != SfmNative.OK) Log.e(TAG, SfmNative.lastError(job))
 SfmNative.destroy(job)
 ```
 
-`options` is text, one `key=value` per line. [docs/integration.md](docs/integration.md) has a full
-example and what to watch for (memory, its own process, cancelling, licences).
+`options` is text, one `key=value` per line.
 
-**Input:** a folder of JPEGs from one camera, named `<time stamp in ns>.jpg`, and the camera's
-intrinsics (OpenCV model). Approximate poses are optional: they help to pick image pairs, or are
-refined directly with `mapper=given_poses`.
+- **Input:** a folder of JPEGs from one camera, named `<time stamp in ns>.jpg`, and the camera's intrinsics (OpenCV model).
+- **Output:** `images.txt`, one pose per image in COLMAP's text format (world-to-camera, OpenCV axes), and `report.json`. The scale
+  is not metric.
+- `focal_check=1` also estimates the focal length, to notice wrong intrinsics.
 
-**Output**, in the folder you choose:
-
-- `images.txt`: one pose per image, in COLMAP's text format (world-to-camera, OpenCV axes)
-- `report.json`: images registered, number of models, reprojection error, time and memory
-- `sfm.log`: the detailed log
+[docs/integration.md](docs/integration.md) has a full example and what to watch for: memory, its own process, cancelling, licences.
 
 ## Build
+
+**On macOS only**, with JDK 17 and the Android SDK (NDK 27.3.13750724, CMake 3.31.6, build-tools 35.0.0, platform 35) and a few GB of
+disk space:
 
 ```bash
 ./build_android.sh
 ```
 
-This downloads the pinned sources (SHA-256 checked), builds everything, checks the result and
-writes it to `out/`. It needs macOS, JDK 17 and the Android SDK with NDK 27.3.13750724 (r27d),
-CMake 3.31.6, build-tools 35.0.0 and platform 35, plus a few GB of disk space. The other commands
-are listed at the top of the script.
+This downloads the pinned sources (SHA-256 checked), builds everything, checks the result and writes it to `out/`:
 
 | Output | What it is |
 |---|---|
-| `out/colmap-android.aar` | The library for an app: `.so`, Kotlin class, R8 rules, licence texts |
-| `out/arm64-v8a/libcolmap_android.so` | The library on its own |
-| `out/arm64-v8a/sfm_cli` | Command-line program for `adb shell` |
-| `out/colmap-android-test.apk` | Test app |
+| `colmap-android.aar` | The library for an app: `.so`, Kotlin class, R8 rules, licence texts |
+| `arm64-v8a/libcolmap_android.so` | The library on its own |
+| `arm64-v8a/sfm_cli` | Command-line program for `adb shell` |
+| `colmap-android-test.apk` | Test app |
 
-The build fails if the library exports anything but its interface, takes C++ symbols from another
-library, needs `libc++_shared.so` or OpenCV, or isn't aligned for 16 KB pages.
+`python3 tests/test_tools.py` tests the tools (needs numpy), and `tests/phone_test.sh` the library on a phone over `adb`, without
+installing anything.
 
-## Test
+## Status
 
-```bash
-python3 tests/test_tools.py
+A research project, made for calibrating drone cameras. It has run on two phones, a POCO F7 and a Pixel 7a. Bug reports are welcome,
+but there is no guaranteed support. The history is in [CHANGELOG.md](CHANGELOG.md).
+
+## Licence and citation
+
+[Apache License 2.0](LICENSE). The COLMAP patch and the GPU shaders are derived from COLMAP and VLFeat and keep their BSD licences;
+see [NOTICE](NOTICE). [LICENSES.md](LICENSES.md) lists everything that is linked in, with no GPL or LGPL code. An app that uses the
+library must ship `THIRD_PARTY_NOTICES.txt`.
+
+If you use this for research, please cite COLMAP:
+
+```bibtex
+@inproceedings{schoenberger2016sfm,
+  author    = {Sch\"{o}nberger, Johannes Lutz and Frahm, Jan-Michael},
+  title     = {Structure-from-Motion Revisited},
+  booktitle = {Conference on Computer Vision and Pattern Recognition (CVPR)},
+  year      = {2016},
+}
 ```
-
-```bash
-tests/phone_test.sh
-```
-
-The first needs only numpy. To test `mapper=given_poses` on the computer, with a dataset folder that has
-`images/`, `intrinsics.json` and exact poses in `gt_images.txt`:
-
-```bash
-tools/build_host.sh && python3 tests/test_given_poses.py <dataset>
-```
-
-The phone test runs the library on a phone over `adb` without installing
-anything; give it a dataset folder to test a full reconstruction too.
-
-## Layout
-
-| Folder | Contents |
-|---|---|
-| `native/` | C interface (`include/sfm_api.h`), the engine on top of COLMAP, JNI, GPU shaders |
-| `android/` | Gradle project: `colmap` (the AAR) and `test-app` |
-| `patches/` | The changes to COLMAP |
-| `tests/`, `tools/` | Tests; phone runner, pose evaluation, dataset and desktop tools |
-| `docs/` | Integration guide, and the study with all measurements |
-| `experiments/` | The GPU benchmark behind the decision to run SIFT on the GPU |
-
-`deps.lock` pins every dependency, `VERSION` holds the version, and `CHANGELOG.md` the history.
-
-## Licences
-
-This project is licensed under the [Apache License 2.0](LICENSE). The COLMAP patch and the GPU
-shaders are derived from COLMAP and VLFeat and keep their BSD licences; see [NOTICE](NOTICE).
-
-[LICENSES.md](LICENSES.md) lists everything that is linked in: all permissive, no GPL or LGPL code.
-`THIRD_PARTY_NOTICES.txt` has the full texts, which must ship with any app that uses the library.

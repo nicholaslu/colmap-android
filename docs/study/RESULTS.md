@@ -31,7 +31,7 @@ The speed-ups since Stage 4 are in `reports/gpu_sift_and_mapping.md`: bundle-adj
 ### Recommended settings
 - `mapper=incremental` (default). The global mapper is about as accurate on the room set, but it failed on one ETH3D scene with every seed (Stages 1 and 3).
 - Pass the approximate poses as `priors=` when you have them. They only choose loop-closing pairs and are never held fixed. On the phone this halved the error at no extra time.
-- `gpu=1` if a Vulkan GPU path is acceptable for you (the original brief said CPU only, so it is off by default). It falls back to the CPU per image when Vulkan is missing or fails, gives the same results within run-to-run variation, and takes the 300-image job from 10.4 to 6.8 min.
+- `gpu=1` if a Vulkan GPU path is acceptable for you (the study was planned for the CPU only, so it is off by default). It falls back to the CPU per image when Vulkan is missing or fails, gives the same results within run-to-run variation, and takes the 300-image job from 10.4 to 6.8 min.
 - `overlap=10` (default) with loop pairs. If real footage hits the memory or time limits, set `first_octave=0`: on the phone 2.9 min and 0.64 GB, with 0.037° / 1.83 mm median.
 
 ### Known risks

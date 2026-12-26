@@ -6,9 +6,18 @@
   the images best (`focal_check`), see `docs/integration.md`. The poses are the same with and without it.
 - `tests/test_focal_check.py` tests it on the computer.
 
-Checked on 2026-12-26 on a Mac; **this version has not been run on a phone**. On four rendered sets of 50 images, given the
+Checked on 2026-12-26 on a Mac. On four rendered sets of 50 images, given the
 true focal length or one 4.5 % too short, the estimate was within 0.2 % of the true one, also with `incremental` and
 `global` (one set each). On five sets from two real flights it varied by up to 2 % between sets of the same camera.
+
+On 2026-12-26 and 2026-12-27 it ran inside an app on a POCO F7 and a Pixel 7a, on a simulated flight: `mapper=given_poses` with 60
+images at 1080p took 67 and 118 s, and the default mapper with 300 images also gave a good result on both.
+
+| File | SHA-256 |
+|---|---|
+| `libcolmap_android.so` | `47bd116502f4946b1bfa366320e3edf302f9e127d1821f6a9da4fb56a5d88bc4` |
+| `sfm_cli` | `07dd5df262185f4e5ee358e801994aae50928990a2ceee4c8c658244f80a7247` |
+| `colmap-android.aar` | `d368cc992d74109d709a73616b5f57bd84b66541a2d3eb1aa6da5e3813286c87` |
 
 ## 0.4.0
 
@@ -39,7 +48,7 @@ In 30 runs on two real flights with little overlap, 1 run had an image over 10 c
 - `tools/build_host.sh` builds the same patched sources for macOS, for tests, and
   `tests/test_given_poses.py` tests the new mapper with it.
 
-Checked on 2026-12-26 on a Mac; **this version has not been run on a phone**. On six rendered sets of 50
+Checked on 2026-12-26 on a Mac, and once inside an app on a POCO F7. On six rendered sets of 50
 images, starting from exact poses, the median error after refinement was 0.29 to 0.40 mm and 0.012° to
 0.017°. With 30 % of the images moved by 1.1 m independently, all six sets were as good, or nearly (0.44 mm).
 With 30 % moved together, two of the six were wrong (medians 107 and 169 mm), and `doubtful_images` named

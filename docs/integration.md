@@ -16,7 +16,7 @@ dependencies {
 
 The AAR adds no `libc++_shared.so` and no OpenCV, and the library hides everything but its own
 functions. That is meant to let it load beside other native libraries that bring their own C++
-runtime. **Loading it in the same app as the DJI SDK or ROS 2 has not been tested.**
+runtime. An app with the DJI Mobile SDK 5, ROS 2 and OpenCV uses it this way.
 
 ## Run a job
 
@@ -108,7 +108,11 @@ The check is not perfect. In 60 tests with deliberately wrong starts, 3 results 
 
 ## Check the result
 
-## Checking the focal length
+Good numbers in `report.json` don't prove that the poses are right. With few, widely spaced
+images, a run placed 4 of 31 images about 18° off, and neither the image count nor the reprojection
+error showed it. Compare the poses with something independent, such as motion capture.
+
+## Check the focal length
 
 The poses are always found with the intrinsics you give. With `focal_check=1` the library then also
 estimates the focal length from the images, for any mapper, and writes it to `report.json`:
@@ -122,10 +126,6 @@ the same from only the first and the last half of the images (by name); 0 means 
 calculated. If they differ much, the images don't tell the focal length, for example when every camera
 looks straight at a flat floor. Lens distortion and principal point are taken as given. The poses in
 `images.txt` are not changed. There is no `focal_check` with fewer than 20 placed images.
-
-Good numbers in `report.json` don't prove that the poses are right. With few, widely spaced
-images, a run placed 4 of 31 images about 18° off, and neither the image count nor the reprojection
-error showed it. Compare the poses with something independent, such as motion capture.
 
 ## Licences
 
