@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0
+
+- New option `focal_check=1`: after the poses, for any mapper, `report.json` also says which focal length fits
+  the images best (`focal_check`), see `docs/integration.md`. The poses are the same with and without it.
+- `tests/test_focal_check.py` tests it on the computer.
+
+Checked on 2026-12-26 on a Mac; **this version has not been run on a phone**. On four rendered sets of 50 images, given the
+true focal length or one 4.5 % too short, the estimate was within 0.2 % of the true one, also with `incremental` and
+`global` (one set each). On five sets from two real flights it varied by up to 2 % between sets of the same camera.
+
 ## 0.4.0
 
 - `mapper=given_poses` matches images 1.4 to 7 times faster, most with many features per image. It compares all

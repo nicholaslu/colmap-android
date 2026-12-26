@@ -108,6 +108,21 @@ The check is not perfect. In 60 tests with deliberately wrong starts, 3 results 
 
 ## Check the result
 
+## Checking the focal length
+
+The poses are always found with the intrinsics you give. With `focal_check=1` the library then also
+estimates the focal length from the images, for any mapper, and writes it to `report.json`:
+
+```json
+"focal_check": {"ratio": 1.0302, "first_half": 1.0365, "second_half": 1.0209, "images": 50, "reprojection_error_px": 0.280}
+```
+
+`ratio` is the focal length that fits best, divided by the given one. `first_half` and `second_half` are
+the same from only the first and the last half of the images (by name); 0 means that it could not be
+calculated. If they differ much, the images don't tell the focal length, for example when every camera
+looks straight at a flat floor. Lens distortion and principal point are taken as given. The poses in
+`images.txt` are not changed. There is no `focal_check` with fewer than 20 placed images.
+
 Good numbers in `report.json` don't prove that the poses are right. With few, widely spaced
 images, a run placed 4 of 31 images about 18° off, and neither the image count nor the reprojection
 error showed it. Compare the poses with something independent, such as motion capture.

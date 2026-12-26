@@ -234,6 +234,7 @@ struct Options {
   int seed = 1;
   bool write_model = false;
   bool gpu = false;  // Vulkan for SIFT's scale space, CPU fallback
+  bool focal_check = false;  // also estimate the focal length, for the report only
   bool profile = false;  // log every Ceres bundle adjustment summary
   colmap::CeresSolverTuning ba;  // bundle adjustment solver settings
   double ba_global_ratio = 1.1;  // incremental: global BA when the model grew by this factor
@@ -296,6 +297,7 @@ Options ToOptions(const std::map<std::string, std::string>& kv) {
   o.seed = opt_int("seed", o.seed);
   o.write_model = opt_int("write_model", 0) != 0;
   o.gpu = opt_int("gpu", 0) != 0;
+  o.focal_check = opt_int("focal_check", 0) != 0;
   o.profile = opt_int("profile", 0) != 0;
   o.ba.points_first_ordering = opt_int("ba_points_first", 1) != 0;
   o.ba.min_num_residuals_for_cpu_multi_threading = opt_int("ba_mt_min_residuals", 5000);
@@ -1021,6 +1023,71 @@ class PoseRefiner {
   std::map<std::string, colmap::Rigid3d> poses_;  // the start, in the solver's scale
 };
 
+// ------------------------------------------- focal_check=1
+
+// The focal length that fits the images best, as a share of the given one. From all images, and
+// from the first and the second half alone: where these differ, the motion doesn't determine it.
+struct FocalCheck {
+  int images = 0;
+  double ratio = 0, first_half = 0, second_half = 0;
+  double reproj = -1;
+};
+
+// Adjusts a copy of rec, reduced to the images in use, with the focal length free. 0 if that fails.
+double FitFocal(const colmap::Reconstruction& rec, const std::set<colmap::image_t>& use,
+                const Options& o, int threads, const std::function<bool()>& stop, double* reproj) {
+  colmap::Reconstruction copy(rec);
+  for (const colmap::image_t id : rec.RegImageIds())
+    if (!use.count(id)) copy.DeRegisterFrame(rec.Image(id).FrameId());
+  colmap::IncrementalPipelineOptions po;
+  po.num_threads = threads;
+  po.random_seed = o.seed;
+  colmap::BundleAdjustmentOptions ba = po.GlobalBundleAdjustment();
+  ba.refine_focal_length = true;
+  ba.refine_principal_point = false;
+  ba.refine_extra_params = false;
+  ba.print_summary = false;
+  ba.check_if_stopped = stop;
+  ba.ceres->loss_function_type = colmap::CeresBundleAdjustmentOptions::LossFunctionType::CAUCHY;
+  ba.ceres->solver_options.function_tolerance = 1e-6;
+  colmap::BundleAdjustmentConfig config;
+  for (const colmap::image_t id : copy.RegImageIds()) config.AddImage(id);
+  config.FixGauge(colmap::BundleAdjustmentGauge::TWO_CAMS_FROM_WORLD);
+  const auto summary = colmap::CreateDefaultBundleAdjuster(ba, config, copy)->Solve();
+  if (!summary || !summary->IsSolutionUsable()) return 0;
+  const colmap::Camera& c = copy.Cameras().begin()->second;
+  if (reproj) {
+    copy.UpdatePoint3DErrors();
+    *reproj = copy.ComputeMeanReprojectionError();
+  }
+  return 0.5 * (c.params[0] / o.fx + c.params[1] / o.fy);
+}
+
+FocalCheck CheckFocal(const colmap::Reconstruction& rec, const Options& o, int threads,
+                      const std::function<bool()>& stop, Progress* prog) {
+  std::vector<std::pair<std::string, colmap::image_t>> order;  // by name, which is by time
+  for (const colmap::image_t id : rec.RegImageIds()) order.push_back({rec.Image(id).Name(), id});
+  std::sort(order.begin(), order.end());
+  std::set<colmap::image_t> all, first, second;
+  for (size_t i = 0; i < order.size(); ++i) {
+    all.insert(order[i].second);
+    (i < order.size() / 2 ? first : second).insert(order[i].second);
+  }
+  FocalCheck out;
+  out.images = static_cast<int>(order.size());
+  if (out.images < 20) return out;
+  auto step = [&](double f) { prog->Set(SFM_STAGE_OUTPUT, f, "checking the focal length"); };
+  step(0);
+  out.ratio = FitFocal(rec, all, o, threads, stop, &out.reproj);
+  step(0.5);
+  if (!stop()) out.first_half = FitFocal(rec, first, o, threads, stop, nullptr);
+  step(0.75);
+  if (!stop()) out.second_half = FitFocal(rec, second, o, threads, stop, nullptr);
+  LOG(INFO) << "[sfm] focal length fits best at " << out.ratio << " times the given one, halves "
+            << out.first_half << " and " << out.second_half;
+  return out;
+}
+
 int RunJob(sfm_job* job, const char* options_text, sfm_progress_fn cb,
            void* user) {
   const auto t_job = Clock::now();
@@ -1267,6 +1334,13 @@ int RunJob(sfm_job* job, const char* options_text, sfm_progress_fn cb,
     num_reg = rec.NumRegImages();
   }
   end_stage("output");
+  FocalCheck focal;
+  if (o.focal_check && best >= 0) {
+    RunPolled([&] {
+      focal = CheckFocal(*manager->Get(best), o, threads, [job] { return job->cancel.load(); }, &prog);
+    }, &prog, job->cancel, nullptr, cb, user);
+    end_stage("focal_check");
+  }
   const double total = std::chrono::duration<double>(Clock::now() - t_job).count();
   rep << "{\n  \"version\": \"" << SFM_VERSION << "\",\n"
       << "  \"engine\": \"COLMAP 4.2.1 (" << o.mapper << " mapper)\",\n"
@@ -1301,6 +1375,11 @@ int RunJob(sfm_job* job, const char* options_text, sfm_progress_fn cb,
     list("not_refined", given.kept);
     list("distance_from_start", given.from_start);
     rep << "},\n";
+  }
+  if (focal.ratio > 0) {
+    rep << "  \"focal_check\": {\"ratio\": " << focal.ratio << ", \"first_half\": " << focal.first_half
+        << ", \"second_half\": " << focal.second_half << ", \"images\": " << focal.images
+        << ", \"reprojection_error_px\": " << focal.reproj << "},\n";
   }
   if (match_stats.pairs) {
     rep << "  \"matching\": {\"pairs\": " << match_stats.pairs << ", \"verified\": " << match_stats.verified
