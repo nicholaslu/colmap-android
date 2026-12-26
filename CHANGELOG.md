@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.4.0
+
+- `mapper=given_poses` matches images 1.4 to 7 times faster, most with many features per image. It compares all
+  SIFT descriptors exactly, with the processor's dot product or i8mm instructions if it has them, and uses
+  only the 6,000 largest features of an image (`match_features`). The other two mappers are unchanged.
+- An image that shares points with only one other image keeps its distance to that one from the start pose
+  (`distance_from_start` in `report.json`). A few wrong matches used to decide it.
+- The attempt that leaves images out is used only if it brings at least half of them in order.
+- `report.json` has a `matching` block. `native/host/` has a profiling tool and a test for the matcher.
+
+Checked on 2026-12-26 on a Mac; **this version has not been run on a phone**. Matching 50 images with many
+features took 10.7 s instead of 36 s. Six rendered sets had medians of 0.28 to 0.41 mm (0.3.0: 0.29 to 0.43 mm).
+In 30 runs on two real flights with little overlap, 1 run had an image over 10 cm off, against 12 with
+0.3.0. A processor without the dot product instructions compares descriptors about three times slower.
+
+| File | SHA-256 |
+|---|---|
+| `libcolmap_android.so` | `329554f94a9f169b7cc6dd69c9a14ae2fa318449d9ae1b3e3db9641372841055` |
+| `sfm_cli` | `07dd5df262185f4e5ee358e801994aae50928990a2ceee4c8c658244f80a7247` |
+| `colmap-android.aar` | `5a6d5c813fa8faea5ee48529a10eb7bd3184278a3434b3c486a4b6812c5e786f` |
+
 ## 0.3.0
 
 - New `mapper=given_poses`: refines the poses in `priors` instead of searching for poses. `report.json`
